@@ -148,8 +148,7 @@ export function startTypeMotion(root: Element, shot: Shot, start: number, visit:
       const label=node.matches('.section-label,.country,.card-meta,.card-stats > span,.session-facts > span')
       const panelArrival=enter && bodyCopy && (shot==='launch' || shot==='transfer')
       const detailDelay = enter && bodyCopy ? (node.matches('.card-stats > span,.method-grid a') ? 90 : node.matches('p') ? 52 : 12) : 0
-      node.style.filter='url(#'+id+')'
-      regions.push({node,key,reverse,decoderReady:!enter,filterStyle:node.style.filter,rect:ink,enter,delay:(panelArrival ? (shot==='launch' ? 1320 : 905) : delay)+stagger+(shot==='read'?detailDelay*.35:detailDelay),
+      regions.push({node,key,reverse,decoderReady:!enter,filterStyle:'url(#'+id+')',rect:ink,enter,delay:(panelArrival ? (shot==='launch' ? 1320 : 905) : delay)+stagger+(shot==='read'?detailDelay*.35:detailDelay),
         duration:label ? Math.min(340,duration) : panelArrival ? 680 : duration,solid,edge,shift,
         distance:Infinity,nearY:ink.top,last:-1,amplitude:label ? 5 : bodyCopy ? (prose ? 16 : 12) : Math.min(23,Math.max(7,ink.height*.26)),
         proximity:0,lean:0,targetProximity:0,targetLean:0})
@@ -241,7 +240,6 @@ export function startTypeMotion(root: Element, shot: Shot, start: number, visit:
   }
   function begin(now:number) {
     if(disposed || motion.matches) return
-    document.body.append(defs)
     const incoming=root.querySelector('.route-body'), outgoing=root.querySelector('.route-outgoing')
     const hero=root.querySelector('.studio-layer')
     if(shot==='read') collect(root,true,0,610,false)
@@ -250,6 +248,12 @@ export function startTypeMotion(root: Element, shot: Shot, start: number, visit:
       collect(shot==='launch'?hero:outgoing,false,0,shot==='launch'?330:440,shot==='return')
       collect(shot==='return'?hero:incoming,true,shot==='launch'?1010:shot==='return'?815:615,
         shot==='launch'?650:610,shot!=='transfer' || !!outgoing?.querySelector('.method-grid'))
+    }
+    // Collect both pages' text geometry before invalidating their filter styles.
+    document.body.append(defs)
+    for(const r of regions) {
+      r.node.style.filter=r.filterStyle
+      r.filterStyle=r.node.style.filter
     }
     draw(now)
   }

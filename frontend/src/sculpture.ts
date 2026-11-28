@@ -215,10 +215,14 @@ function createStudio(
   const previousCenter = new THREE.Vector3(), center = new THREE.Vector3()
   const shutter = new THREE.Vector2()
   let previousShot = -1
+  let finishReturnJoin = false
   // Sample only the aft portion of the existing stream tubes. Farther points
   // retain older vehicle positions, stretching a wake out behind the rear wing.
   const aftPaths = airflow.paths.map(path => path.getSpacedPoints(42).slice(-15))
   const returnPaths = airflow.paths.map(path => path.getSpacedPoints(99))
+  // Emission is synchronous; reuse the projected coordinates between frames.
+  const projectedPaths = (paths:THREE.Vector3[][]) => paths.map(path=>path.map(()=>[0,0]))
+  const aftScreen=projectedPaths(aftPaths), returnScreen=projectedPaths(returnPaths)
   const projected = new THREE.Vector3()
   function launchTravel(progress: number) {
     const exit = THREE.MathUtils.smootherstep(progress, .21, .72)
@@ -358,21 +362,28 @@ function createStudio(
     // Both layers use this render timestamp and the current camera projection.
     const shot = Number(hero?.dataset.flightStart)
     const ownership = returning ? ease(.24,.34) : 0
-    airflow.beginReturn(returning, returning ? ease(.48,.68) : 1, ownership)
-    if ((launching && progress > .19) || returning) {
+    // Send one final fully attached frame even if a stall skips the overlap.
+    const joining = returning && (!smallTouch || progress < .68 || finishReturnJoin)
+    finishReturnJoin = returning && progress < .68
+    airflow.beginReturn(joining, returning ? ease(.48,.68) : 1, ownership)
+    if ((launching && progress > .19) || joining) {
       let trails: number[][][] | undefined
       let receive: ((row:number,points:number[][],opacity:number)=>void) | undefined
       if (returning || progress < .53) {
         camera.updateMatrixWorld()
         const bounds = canvas.getBoundingClientRect()
         if(returning) receive=(row,points,opacity)=>airflow.receive(row,points,bounds,opacity)
-        trails = (returning ? returnPaths : aftPaths).map(path => path.map((point,i) => {
+        const screen = returning ? returnScreen : aftScreen
+        trails = screen
+        const paths = returning ? returnPaths : aftPaths
+        paths.forEach((path,row) => path.forEach((point,i) => {
           const age = i/(path.length-1)
           projected.copy(point)
           // Returning tips attach to the vehicle in this frame's camera.
           projected.x += returning ? airflow.group.position.x : launchTravel(progress-age*.24)
           projected.project(camera)
-          return [bounds.left+(1+projected.x)*bounds.width/2, bounds.top+(1-projected.y)*bounds.height/2]
+          screen[row][i][0]=bounds.left+(1+projected.x)*bounds.width/2
+          screen[row][i][1]=bounds.top+(1-projected.y)*bounds.height/2
         }))
       }
       window.dispatchEvent(new CustomEvent('studio-emission', {detail:{shot,now,trails,ownership,receive,dpr}}))

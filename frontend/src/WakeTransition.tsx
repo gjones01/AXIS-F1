@@ -114,9 +114,35 @@ function waveY(phase: number, ms: number) {
   return Math.sin(phase)+.37*Math.sin(2.2*phase+ms*.003)
 }
 
+// On small touch screens retain corners in BOTH contours. Bound the error at
+// equal morph progress, and keep short parameter spans for the traveling wave.
+type MorphVertex = {u:number; a:DOMPoint; b:DOMPoint}
+function mobileVertices(vertices:MorphVertex[]) {
+  if (vertices.length < 40) return vertices
+  const kept = [vertices[0]]
+  function span(left:number,right:number) {
+    const a=vertices[left], b=vertices[right]
+    let worst=.6*.6, split=0
+    for(let i=left+1;i<right;i++) {
+      const v=vertices[i], t=(v.u-a.u)/(b.u-a.u)
+      for(const key of ['a','b'] as const) {
+        const dx=v[key].x-(a[key].x+t*(b[key].x-a[key].x))
+        const dy=v[key].y-(a[key].y+t*(b[key].y-a[key].y))
+        const error=dx*dx+dy*dy
+        if(error>worst) {worst=error;split=i}
+      }
+    }
+    if(!split && right-left>1 && b.u-a.u>1/32) split=(left+right)>>>1
+    if(split) {span(left,split);span(split,right)}
+    else kept.push(b)
+  }
+  span(0,vertices.length-1)
+  return kept
+}
+
 type InkSample = (x:number,y:number)=>void
 function animateWake(svg: SVGSVGElement, returning: boolean, captured: ContourGroup[], sample:InkSample) {
-  const strands: {path: SVGPathElement; particles: Particle[]; lane: number; trail: number; last: number}[] = []
+  const strands: {path: SVGPathElement; particles: Particle[]; lane: number; trail: number; last: number; screenPoints:number[][]}[] = []
   const arrivals: Animation[] = []
   const returnWidth = parseFloat(getComputedStyle(svg).strokeWidth)*.77
   let originX = 0, originY = 0, reach = 0
@@ -134,7 +160,7 @@ function animateWake(svg: SVGSVGElement, returning: boolean, captured: ContourGr
       const path = document.createElementNS('http://www.w3.org/2000/svg','path')
       svg.appendChild(path)
       const i = strands.length
-      strands.push({path,particles,lane,trail:(returning ? i : i*3+1)%trailCount,last:0})
+      strands.push({path,particles,lane,trail:(returning ? i : i*3+1)%trailCount,last:0,screenPoints:[]})
       return i
     }
 
@@ -168,9 +194,10 @@ function animateWake(svg: SVGSVGElement, returning: boolean, captured: ContourGr
     const {shot,now,trails,ownership,dpr,receive} = (event as CustomEvent<Emission>).detail
     const elapsed = now - shot
     if (!strands.length && trails) bind(shot,now,trails.length)
-    strands.forEach(({path,particles,lane,trail,last},i) => {
+    strands.forEach(({path,particles,lane,trail,last,screenPoints},i) => {
       const vertices: string[] = []
-      const screenPoints:number[][] = []
+      const svgVisible = !returning || ownership < 1
+      const feedsCar = receive && i < (trails?.length ?? 0)
       const lock = captureTime(i,lane)
       // Run the same capture and turbulence envelopes backward. Attachment still uses
       // the current car and camera, so its velocity at the join is the live velocity.
@@ -218,12 +245,15 @@ function animateWake(svg: SVGSVGElement, returning: boolean, captured: ContourGr
           x+=dx/length*tail
           y+=dy/length*tail
         }
-        vertices.push((j?'L':'M')+x.toFixed(1)+' '+y.toFixed(1))
+        if(svgVisible) vertices.push((j?'L':'M')+x.toFixed(1)+' '+y.toFixed(1))
         if(j===Math.floor(particles.length/2) || j===0) sample(x+originX,y+originY)
-        if(receive) screenPoints.push([x+originX,y+originY])
+        if(feedsCar) {
+          const point=screenPoints[j] ?? (screenPoints[j]=[0,0])
+          point[0]=x+originX; point[1]=y+originY
+        }
       })
       strands[i].last=now
-      path.setAttribute('d',vertices.join(' '))
+      if(svgVisible) path.setAttribute('d',vertices.join(' '))
       const outlineMix = returning
         ? smooth((elapsed - releaseDelay(i, lane)) / 100)
         : 1 - smooth((ms - lock) / 145)
@@ -231,7 +261,7 @@ function animateWake(svg: SVGSVGElement, returning: boolean, captured: ContourGr
       if(returning && receive) {
         const taper=smooth((elapsed-200)/350)
         path.style.strokeWidth=String(returnWidth+(.88/dpr-returnWidth)*taper)
-        if(i<(trails?.length ?? 0)) receive(trail,screenPoints,opacity)
+        if(feedsCar) receive(trail,screenPoints,opacity)
         path.style.opacity=String(opacity*(1-ownership))
       } else path.style.opacity=String(smooth((ms-300)/165)*opacity)
     })
@@ -267,6 +297,7 @@ function pointAt(points: DOMPoint[], fraction: number) {
 function transferWake(svg: SVGSVGElement, shot: number, from: ContourGroup[], sample:InkSample) {
   let frame = 0
   const animations: Animation[] = []
+  let resume: (() => void) | undefined
   function begin(now: number) {
     const root = svg.parentElement!
     const outgoing = root.querySelector('.route-outgoing')!
@@ -291,6 +322,7 @@ function transferWake(svg: SVGSVGElement, shot: number, from: ContourGroup[], sa
         }))
       }
     }
+    const smallTouch = matchMedia('(pointer: coarse) and (max-width: 900px)').matches
     const strands = source.map((points,i) => {
       const target = destination[i]
       // Include the original vertices of both shapes to retain corners at each end.
@@ -300,15 +332,36 @@ function transferWake(svg: SVGSVGElement, shot: number, from: ContourGroup[], sa
       const lane = (points[0].x-origin.left)/origin.width
       const path = document.createElementNS('http://www.w3.org/2000/svg','path')
       svg.appendChild(path)
-      return {path,vertices,delay:releaseDelay(i,lane), lane}
+      const samples=smallTouch ? mobileVertices(vertices) : vertices
+      return {path,vertices:samples,commands:new Array<string>(samples.length),delay:releaseDelay(i,lane), lane,done:false}
     })
     const reach = Math.min(52,origin.width*.078)
+    let lastPaint = -Infinity
     function draw(now: number) {
+      if(document.hidden) {
+        resume = () => { frame=requestAnimationFrame(draw) }
+        document.addEventListener('visibilitychange', resume, {once:true})
+        return
+      }
+      // Use real shot time on every paint. High-refresh phones need at most
+      // one new path per 60 Hz interval; a delayed frame goes straight to now.
+      if(smallTouch && now-lastPaint < 1000/60-1) {
+        frame=requestAnimationFrame(draw)
+        return
+      }
+      lastPaint=now
       const ms = now-shot
-      strands.forEach(({path,vertices,delay,lane},i) => {
+      strands.forEach((strand,i) => {
+        if(strand.done) return
+        const {path,vertices,commands,delay,lane}=strand
         const seed = i*2.39996
         const arrival = 1030 + lane*82 + (i%4)*39
-        const d = vertices.map(({u,a,b},j) => {
+        if(smallTouch && ms>=arrival+195) {
+          path.style.opacity='0'
+          strand.done=true
+          return
+        }
+        vertices.forEach(({u,a,b},j) => {
           const release = delay + 82*(1-u)
           const t = smooth((ms-release)/(arrival+70*u-release))
           const loose = 4*t*(1-t)
@@ -316,12 +369,12 @@ function transferWake(svg: SVGSVGElement, shot: number, from: ContourGroup[], sa
           const x = a.x+(b.x-a.x)*t-origin.left + loose*reach*(sign*1.6+waveX(phase,u,ms,seed))
           const y = a.y+(b.y-a.y)*t-origin.top + loose*reach*waveY(phase,ms)
           if(j===Math.floor(vertices.length/2) || j===0) sample(x+origin.left,y+origin.top)
-          return (j?'L':'M')+x.toFixed(1)+' '+y.toFixed(1)
+          commands[j]=(j?'L':'M')+x.toFixed(1)+' '+y.toFixed(1)
         })
-        path.setAttribute('d',d.join(' '))
+        path.setAttribute('d',commands.join(' '))
         path.style.opacity=String(.77*smooth((ms-delay+65)/150)*(1-smooth((ms-arrival-70)/125)))
       })
-      if (ms < 1420) frame = requestAnimationFrame(draw)
+      if (ms < 1420 && !strands.every(strand=>strand.done)) frame = requestAnimationFrame(draw)
     }
     draw(now)
   }
@@ -329,6 +382,7 @@ function transferWake(svg: SVGSVGElement, shot: number, from: ContourGroup[], sa
   frame = requestAnimationFrame(begin)
   return () => {
     cancelAnimationFrame(frame)
+    if(resume) document.removeEventListener('visibilitychange',resume)
     animations.forEach(animation=>animation.cancel())
     svg.replaceChildren()
   }
