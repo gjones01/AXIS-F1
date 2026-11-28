@@ -191,7 +191,7 @@ function Trace({
   )
 }
 
-export default function Traces({ data, sessionId, elapsedReplay = false }: { data: Comparison; sessionId:string; elapsedReplay?:boolean }) {
+export default function Traces({ data, sessionId }: { data: Comparison; sessionId:string }) {
   const { axis, series, delta_s } = data.estimated
   const map=useLapMap(series)
   const progress=axis.progress
@@ -205,23 +205,25 @@ export default function Traces({ data, sessionId, elapsedReplay = false }: { dat
   const first=Math.max(0,progress.findIndex(v=>v*100>=domain[0]-.000001))
   let last=nearest(progress,domain[1]/100)
   if(progress[last]*100>domain[1]+.000001) last--
-  const [common,setCommon]=useState(elapsedReplay)
-  const [compareIndex,setCompareIndex]=useState(0)
+  const [liveCompareIndex,setLiveCompareIndex]=useState<number | null>(null)
   const markerFrame=useRef<MarkerFrame | null>(null)
   const clock=useRef<number | null>(null)
   const times=series.reference.elapsed_s
   const compareTimes=series.compare.elapsed_s
   const durations=data.measured.lap_duration_s
   const whole=first===0 && last===progress.length-1
-  const canRace=whole && data.coverage.complete_lap && times[0]<=.002 && compareTimes[0]<=.002 && !!map &&
+  const simultaneous= data.coverage.complete_lap && times[0]<=.002 && compareTimes[0]<=.002 && !!map &&
     !!series.reference.positions?.some(Boolean) && !!series.compare.positions?.some(Boolean)
-  const simultaneous=common && canRace
+  // The charts inspect equal distance. The circuit compares equal time,
+  // including when a chart scrub seeks to a reference-driver sample.
+  const compareIndex=simultaneous ? liveCompareIndex ??
+    markerIndex(compareTimes,times[index],0,compareTimes.length-1) : index
   const begin=first===0 ? 0 : times[first]
   const refEnd=last===progress.length-1 && full[1]>=99.999 ? durations.reference : times[last]
-  const end=simultaneous ? Math.max(refEnd,durations.compare) : refEnd
+  const end=simultaneous && whole ? Math.max(refEnd,durations.compare) : refEnd
   function manual() {
     setPlaying(false)
-    setCommon(false)
+    setLiveCompareIndex(null)
     clock.current=null
     markerFrame.current?.()
   }
@@ -264,7 +266,7 @@ export default function Traces({ data, sessionId, elapsedReplay = false }: { dat
       // grid point would round up a fraction of a second earlier.
       setIndex(t>=refEnd ? last : Math.max(first,Math.min(last - (times[last]>=refEnd-.002 ? 1 : 0),nearest(times,t))))
       if(simultaneous) {
-        setCompareIndex(t>=durations.compare ? compareTimes.length-1 :
+        setLiveCompareIndex(t>=durations.compare ? compareTimes.length-1 :
           Math.min(compareTimes.length-2,nearest(compareTimes,t)))
       }
       if(t>=end) setPlaying(false)
@@ -286,8 +288,9 @@ export default function Traces({ data, sessionId, elapsedReplay = false }: { dat
         const box=e.currentTarget.getBoundingClientRect()
         e.currentTarget.style.setProperty('--inspection-angle',((e.clientX-box.left)/box.width*6-3).toFixed(2)+'deg')
       }} onPointerLeave={e=>e.currentTarget.style.removeProperty('--inspection-angle')}>
-        {circuits[sessionId] && <CircuitView circuit={circuits[sessionId]} sessionId={sessionId} map={map} drivers={[data.meta.reference.driver_code,data.meta.compare.driver_code]} markerFrame={markerFrame} index={index} comparisonIndex={simultaneous ? compareIndex : index}/>}
-        <div className="lap-position"><span>Aligned lap progress · S{sector}</span><strong>{pct.toFixed(1)}<small>%</small></strong></div>
+        {circuits[sessionId] && <CircuitView circuit={circuits[sessionId]} sessionId={sessionId} map={map} drivers={[data.meta.reference.driver_code,data.meta.compare.driver_code]} markerFrame={markerFrame} index={index} comparisonIndex={compareIndex}/>}
+        {map && <p className="quality-line">{simultaneous ? 'Circuit markers share elapsed lap time.' : 'Circuit markers show aligned lap distance.'}</p>}
+        <div className="lap-position"><span>Reference lap progress · S{sector}</span><strong>{pct.toFixed(1)}<small>%</small></strong></div>
         <div className="lap-ruler" aria-hidden="true">
           <b style={{left:domain[0]+'%',width:(domain[1]-domain[0])+'%'}}/>
           {axis.sector_boundaries.map((b,i)=>{
@@ -297,9 +300,9 @@ export default function Traces({ data, sessionId, elapsedReplay = false }: { dat
           <em style={{left:pct+'%'}}/>
         </div>
         <div className="lap-metrics"><span>{axis.distance_m[index].toFixed(0)} m</span><span>Est. Δ {signed(delta_s[index])} s</span></div>
-        <div className="lap-speeds">{(['reference','compare'] as const).map(role=><span className={role==='reference'?'ref':'cmp'} key={role}>{data.meta[role].driver_code} · L{data.meta[role].lap_number}<strong>{series[role].speed_kmh[index]} <small>km/h</small></strong></span>)}</div>
+        <div className="lap-speeds">{(['reference','compare'] as const).map(role=><span className={role==='reference'?'ref':'cmp'} key={role}>{data.meta[role].driver_code} · L{data.meta[role].lap_number}<strong>{series[role].speed_kmh[role==='compare' ? Math.round(compareIndex) : index]} <small>km/h</small></strong></span>)}</div>
         <div className="replay-controls"><button className="ghost mini" onClick={togglePlayback}>{playing?<Pause size={13}/>:<Play size={13}/>} {playing?'Pause':'Play'}</button>
-          <button className="ghost mini" aria-label="Restart aligned replay" onClick={()=>{setPlaying(false);clock.current=begin;markerFrame.current?.();setIndex(first);setCompareIndex(first)}}><RotateCcw size={13}/></button>
+          <button className="ghost mini" aria-label="Restart replay" onClick={()=>{setPlaying(false);clock.current=begin;markerFrame.current?.();setIndex(first);setLiveCompareIndex(null)}}><RotateCcw size={13}/></button>
           <select aria-label="Playback speed" value={speed} onChange={e=>setSpeed(Number(e.target.value))}>{[.5,1,2,4].map(n=><option key={n} value={n}>{n}×</option>)}</select></div>
       </aside>
       <div className="trace-stack">
