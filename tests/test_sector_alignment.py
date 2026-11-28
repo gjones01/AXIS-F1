@@ -212,3 +212,20 @@ def test_result_is_json_serialisable(spa) -> None:
     assert payload["samples"][0]["samples"] == 745
     assert payload["uncertainty"]["stated_seconds"] > 0
     assert any("not independent evidence" in caveat for caveat in payload["caveats"])
+
+
+@pytest.mark.parametrize("driver, seconds", [("RUS", 144.169), ("ANT", None)])
+def test_bahrain_distance_jitter(driver, seconds):
+    result = load(SessionSelector(2025, "Bahrain Grand Prix"), LapSelector("PIA", 14),
+                  LapSelector(driver, 12))
+    assert any("backward jitter" in note for note in result.coverage.notes)
+    if seconds is not None:
+        assert result.measured.compare_lap_s == seconds
+
+
+def test_cumulative_distance_reversal_rejected():
+    from src.analysis.sector_alignment import _alignment_series
+
+    with pytest.raises(AlignmentError, match="distance_m decreases"):
+        _alignment_series({"distance_m": np.array([100., 99.95, 99.90, 99.85])},
+                          LapSelector("RUS", 12), [])

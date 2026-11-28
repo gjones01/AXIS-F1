@@ -68,7 +68,7 @@ __all__ = [
 GRID_POINTS = 2000            # samples on the returned common axis
 MIN_SAMPLES = 50              # below this a lap is not worth aligning
 SECTOR_SUM_TOLERANCE_S = 0.05  # sector times must add up to the lap duration
-DISTANCE_TOLERANCE_M = 1e-6    # distance_m must be non-decreasing
+MAX_DISTANCE_JITTER_M = 0.10  # maximum excursion below prior cumulative distance
 
 
 class AlignmentError(RuntimeError):
@@ -368,11 +368,6 @@ def _validate_and_describe(lap: dict, series: dict[str, np.ndarray],
             f"{selector.driver_code} lap {selector.lap_number}: elapsed_s is not "
             "strictly increasing"
         )
-    if np.any(np.diff(distance) < -DISTANCE_TOLERANCE_M):
-        raise AlignmentError(
-            f"{selector.driver_code} lap {selector.lap_number}: distance_m "
-            "decreases"
-        )
     span = float(distance[-1] - distance[0])
     if span < 1000.0:
         raise AlignmentError(
@@ -550,12 +545,33 @@ def compare_laps(
     return _build_result(session, reference, compare, lap_ref, lap_cmp,
                          series_ref, series_cmp, sample_ref, sample_cmp, grid_points)
 
+def _alignment_series(series: dict[str, np.ndarray], selector: LapSelector,
+                      notes: list[str]) -> dict[str, np.ndarray]:
+    """Hold estimated progress steady through centimetre-scale distance jitter."""
+    distance = series["distance_m"]
+    if not np.isfinite(distance).all():
+        raise AlignmentError(f"{selector.driver_code} lap {selector.lap_number}: non-finite distance")
+    forward = np.maximum.accumulate(distance)
+    excursion = float(np.max(forward - distance))
+    if excursion > MAX_DISTANCE_JITTER_M:
+        raise AlignmentError(f"{selector.driver_code} lap {selector.lap_number}: "
+                             f"distance_m decreases by {excursion:.3f} m")
+    if excursion == 0:
+        return series
+    notes.append(f"{selector.driver_code} lap {selector.lap_number}: held aligned distance "
+                 f"steady through backward jitter of up to {excursion:.3f} m")
+    return {**series, "distance_m": forward}
+
+
 def _build_result(session: SessionSelector, reference: LapSelector,
                   compare: LapSelector, lap_ref: dict, lap_cmp: dict,
                   series_ref: dict[str, np.ndarray], series_cmp: dict[str, np.ndarray],
                   sample_ref: LapSample, sample_cmp: LapSample,
                   grid_points: int) -> AlignmentResult:
     """Assemble the alignment from validated inputs."""
+    jitter_notes: list[str] = []
+    series_ref = _alignment_series(series_ref, reference, jitter_notes)
+    series_cmp = _alignment_series(series_cmp, compare, jitter_notes)
     anchors_ref, notes_ref = _anchors(lap_ref, series_ref)
     anchors_cmp, notes_cmp = _anchors(lap_cmp, series_cmp)
     src_ref = anchors_ref[:, 1] - anchors_ref[0, 1]
@@ -645,7 +661,7 @@ def _build_result(session: SessionSelector, reference: LapSelector,
     )
     uncovered_ref = total - float(s_ref[-1])
     uncovered_cmp = total - float(s_cmp[-1])
-    notes = list(notes_ref) + list(notes_cmp)
+    notes = list(notes_ref) + list(notes_cmp) + jitter_notes
     if max(uncovered_ref, uncovered_cmp) > 1.0:
         notes.append(
             f"the compared range stops {max(uncovered_ref, uncovered_cmp):.1f} m "
