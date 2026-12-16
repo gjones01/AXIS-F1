@@ -5,9 +5,14 @@ import wrapper from 'three/examples/jsm/libs/draco/gltf/draco_wasm_wrapper.js?ur
 import decoder from 'three/examples/jsm/libs/draco/gltf/draco_decoder.wasm?url'
 import { studioAsset } from './vehicle-source'
 
+import visibilityUrl from './vehicle-ao.bin?url'
+import compactVisibilityUrl from './vehicle-compact-ao.bin?url'
 import { finishVehicle } from './vehicle-finishes'
 
 export async function loadVehicle(signal: AbortSignal, compact: boolean) {
+  const visibility = fetch(compact ? compactVisibilityUrl : visibilityUrl, { signal })
+    .then(async response => response.ok ? new Uint8Array(await response.arrayBuffer()) : undefined)
+    .catch(() => undefined)
   const response = await fetch(studioAsset(compact ? 'vehicle-compact.glb' : 'vehicle.glb'), { signal })
   if (!response.ok) throw new Error('Vehicle unavailable')
   const bytes = await response.arrayBuffer()
@@ -31,9 +36,10 @@ export async function loadVehicle(signal: AbortSignal, compact: boolean) {
         slots.forEach(material => finishes.add(material))
       }
     })
-    const textures = finishVehicle(group, compact)
+    const sweep = new THREE.Vector2()
+    const textures = finishVehicle(group, compact, await visibility, sweep)
     return {
-      group, materials: [...finishes], textures,
+      group, sweep, materials: [...finishes], textures,
       advanceWheels(distance: number) {
         for (const wheel of wheels) {
           wheel.rotation.z = (wheel.rotation.z + distance / wheel.userData.rollingRadius) % (2 * Math.PI)

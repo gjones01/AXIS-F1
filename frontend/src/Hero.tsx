@@ -71,8 +71,11 @@ export default function Hero({ enter, revealing, skipReveal, visit }: { visit:Ty
         </div>
       )}
       <div className="stage" data-live={ready}>
+        {/* During descent the animated poster can lag the live lens as shaders warm up.
+            Switch on the first rendered frame so two different poses never crossfade. */}
         <img
           className="poster"
+          hidden={ready && revealing}
           src={studioAsset(revealing && !failed ? (deferred ? (matchMedia('(pointer: coarse) and (max-width: 900px)').matches ? 'studio-descent-mobile.webp' : 'studio-descent.webp') : 'studio-overhead.webp') : 'sculpture.webp')}
           onError={event => {
             const image = event.currentTarget

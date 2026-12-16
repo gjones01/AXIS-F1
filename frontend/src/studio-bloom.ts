@@ -1,9 +1,10 @@
 import * as THREE from 'three'
 
 // A quarter-size highlight buffer keeps the glow local to the vehicle's HDR softbox reflections.
-export function createStudioBloom(renderer: THREE.WebGLRenderer, silhouette: THREE.Texture) {
-  const beauty = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 2 })
+export function createStudioBloom(renderer: THREE.WebGLRenderer, silhouette: THREE.Texture, samples: number) {
+  const beauty = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples })
   const highlights = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false })
+  const glowStrength = { value: 0 }
   const shutter = new THREE.Vector2()
   const pixel = new THREE.Vector2()
   const vertexShader = `varying vec2 uvScreen;
@@ -21,9 +22,9 @@ export function createStudioBloom(renderer: THREE.WebGLRenderer, silhouette: THR
         +bright(vec2(-1.,1.))+bright(vec2(1.,-1.))),1.);}`,
   })
   const composite = new THREE.ShaderMaterial({
-    uniforms: { source: { value: beauty.texture }, highlights: { value: highlights.texture }, silhouette: { value: silhouette }, shutter: { value: shutter }, pixel: { value: pixel } },
+    uniforms: { glowStrength, source: { value: beauty.texture }, highlights: { value: highlights.texture }, silhouette: { value: silhouette }, shutter: { value: shutter }, pixel: { value: pixel } },
     depthTest: false, depthWrite: false, vertexShader,
-    fragmentShader: `varying vec2 uvScreen; uniform sampler2D source, highlights, silhouette; uniform vec2 pixel, shutter;
+    fragmentShader: `varying vec2 uvScreen; uniform sampler2D source, highlights, silhouette; uniform vec2 pixel, shutter; uniform float glowStrength;
       void main() {
         vec4 base=texture2D(source,uvScreen);
         if(dot(shutter,shutter)>0.) {
@@ -39,11 +40,11 @@ export function createStudioBloom(renderer: THREE.WebGLRenderer, silhouette: THR
           base=base*(1.-coverage*.092)+exposure*.092;
         }
         vec3 glow=vec3(0.);
-        for(int x=-1;x<=1;x++) for(int y=-1;y<=1;y++){
+        if (glowStrength > 0.) for(int x=-1;x<=1;x++) for(int y=-1;y<=1;y++){
           float weight=float((2-abs(x))*(2-abs(y)));
           glow+=texture2D(highlights,uvScreen+vec2(float(x),float(y))*pixel*4.5).rgb*weight;
         }
-        glow*=.028/16.;
+        glow*=glowStrength/16.;
         float alpha=base.a+(1.-base.a)*clamp(max(max(glow.r,glow.g),glow.b),0.,1.);
         vec2 screen=uvScreen*2.-1.;
         float edge=1.-.075*smoothstep(.32,1.45,dot(screen,screen));
@@ -61,18 +62,31 @@ export function createStudioBloom(renderer: THREE.WebGLRenderer, silhouette: THR
   pass.frustumCulled = false
   const camera = new THREE.Camera()
   return {
+    compile(scene: THREE.Scene, lens: THREE.Camera) {
+      // Match the color space and tone mapping of each real draw.
+      renderer.setRenderTarget(beauty)
+      renderer.compile(scene, lens)
+      pass.material = extract
+      renderer.compile(pass, camera)
+      renderer.setRenderTarget(null)
+      pass.material = composite
+      renderer.compile(pass, camera)
+    },
     resize(width: number, height: number) {
       beauty.setSize(width, height)
       highlights.setSize(Math.max(1,Math.ceil(width/4)), Math.max(1,Math.ceil(height/4)))
       pixel.set(1/width,1/height)
     },
-    render(scene: THREE.Scene, lens: THREE.Camera, velocity: THREE.Vector2) {
+    render(scene: THREE.Scene, lens: THREE.Camera, velocity: THREE.Vector2, glow: boolean) {
       renderer.setRenderTarget(beauty)
       renderer.render(scene, lens)
       shutter.copy(velocity)
-      renderer.setRenderTarget(highlights)
-      pass.material = extract
-      renderer.render(pass, camera)
+      glowStrength.value = glow ? .021 : 0
+      if (glow) {
+        renderer.setRenderTarget(highlights)
+        pass.material = extract
+        renderer.render(pass, camera)
+      }
       renderer.setRenderTarget(null)
       pass.material = composite
       renderer.render(pass, camera)

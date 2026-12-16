@@ -4,10 +4,12 @@ import { createAirflow } from './airflow'
 import { createRollingRoad } from './road'
 import { createStudioBloom } from './studio-bloom'
 
+import { studioQuality, frameBudget } from './studio-quality'
 import { studioRig } from './studio-rig'
 
 interface Vehicle {
   group: THREE.Group
+  sweep: THREE.Vector2
   materials: THREE.Material[]
   textures: THREE.Texture[]
   advanceWheels: (distance: number, speed: number) => void
@@ -31,15 +33,12 @@ export function mountSculpture(
   onDeferred?: () => void,
 ): () => void {
   const surface = document.createElement('canvas')
-  const gl = surface.getContext('webgl2', { alpha: true, antialias: true, powerPreference: 'low-power' })
+  const gl = surface.getContext('webgl2', { alpha: true, antialias: false, powerPreference: 'default' })
   if (!gl) throw new Error('WebGL 2 unavailable')
   const context = gl
-  const info = context.getExtension('WEBGL_debug_renderer_info')
-  const software =
-    !!info &&
-    /swiftshader|llvmpipe|softpipe|basic render|software rasterizer|lavapipe/i.test(
-      String(context.getParameter(info.UNMASKED_RENDERER_WEBGL)),
-    )
+  const smallTouch = matchMedia('(pointer: coarse) and (max-width: 900px)').matches
+  const quality = studioQuality(context, smallTouch)
+  const { software } = quality
   const controller = new AbortController()
   let studio: (() => void) | undefined
   let car: Vehicle | undefined
@@ -50,7 +49,7 @@ export function mountSculpture(
     if (!car || !readyToRender || controller.signal.aborted) return
     const renderer = new THREE.WebGLRenderer({ canvas: surface, context, alpha: true })
     try {
-      studio = createStudio(host, renderer, car, onReady, software, revealStart)
+      studio = createStudio(host, renderer, car, onReady, quality, smallTouch, revealStart)
       car = undefined // The mounted studio now owns the GPU resources.
     } catch (error) {
       renderer.dispose()
@@ -65,7 +64,6 @@ export function mountSculpture(
     surface.remove()
     onUnavailable?.()
   }
-  const smallTouch = matchMedia('(pointer: coarse) and (max-width: 900px)').matches
   // Let the poster and first text paint before building render targets on touch devices.
   const wait = revealStart !== undefined && (software || smallTouch)
     ? revealStart + (software ? 2840 : 280) - performance.now() : 0
@@ -77,8 +75,8 @@ export function mountSculpture(
       try { build() } catch { failed() }
     }, wait)
   }
-  // Use the authored LOD of the same vehicle on small touch displays.
-  const vehicle = import('./vehicle').then(module => module.loadVehicle(controller.signal, software || smallTouch))
+  // Keep the authored, smaller LOD on mobile and constrained GPUs.
+  const vehicle = import('./vehicle').then(module => module.loadVehicle(controller.signal, quality.compact))
   vehicle.then(result => {
     if (controller.signal.aborted) {
       disposeVehicle(result)
@@ -103,14 +101,17 @@ function createStudio(
   renderer: THREE.WebGLRenderer,
   car: Vehicle,
   onReady: () => void,
-  software: boolean,
+  quality: ReturnType<typeof studioQuality>,
+  smallTouch: boolean,
   revealStart?: number,
 ) {
+  const budget = frameBudget()
+  const { shadowSize, compact } = quality
   renderer.setClearColor(0, 0)
   renderer.transmissionResolutionScale = 0.5
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   renderer.outputColorSpace = THREE.SRGBColorSpace
-  renderer.toneMappingExposure = 0.94
+  renderer.toneMappingExposure = 0.86
   const canvas = renderer.domElement
   canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:pan-y;'
   canvas.setAttribute('aria-hidden', 'true')
@@ -118,42 +119,44 @@ function createStudio(
   const scene = new THREE.Scene()
   car.group.traverse(part => { if (part instanceof THREE.Mesh) part.layers.enable(2) })
   scene.add(car.group)
-  const cards = studioRig()
-  const pmrem = new THREE.PMREMGenerator(renderer)
-  const env = pmrem.fromScene(cards.rig, 0, 0.1, 24)
-  pmrem.dispose()
-  cards.dispose()
-  scene.environment = env.texture
-  scene.environmentIntensity = 0.87
-  scene.add(new THREE.HemisphereLight(0xf0f0ed, 0x141414, 0.23))
+  function environment() {
+    const cards = studioRig()
+    const pmrem = new THREE.PMREMGenerator(renderer)
+    const target = pmrem.fromScene(cards.rig, 0, 0.1, 24, { size: compact ? 128 : 256 })
+    pmrem.dispose()
+    cards.dispose()
+    return target
+  }
+  const env = quality.half ? environment() : undefined
+  scene.environment = env?.texture ?? null
+  scene.environmentIntensity = 0.78
+  scene.add(new THREE.HemisphereLight(0xf0f0ed, 0x141414, env ? .13 : .54))
   // The front softbox grazes the nose and cockpit. Its feathered edge falls across the tail.
   const key = new THREE.SpotLight(0xf7f8ff, 89, 14, 0.61, 0.86, 2)
   key.name = 'Front softbox'
   key.position.set(-2.6, 3.7, 2.4)
   key.target.position.set(-0.57, 0.25, 0)
   scene.add(key, key.target)
-  const rim = new THREE.DirectionalLight(0xe6edff, 1.85)
+  const rim = new THREE.DirectionalLight(0xf2f5ff, 1.04)
   rim.name = 'Rear strip light'
   // The static back strip casts a cached depth map. Rotating slicks retain their silhouette.
   rim.position.set(1.6, 4.8, -3.4)
-  renderer.shadowMap.enabled = !software
+  renderer.shadowMap.enabled = shadowSize > 0
   renderer.shadowMap.type = THREE.PCFShadowMap
   renderer.shadowMap.autoUpdate = false
-  renderer.shadowMap.needsUpdate = !software
-  rim.castShadow = !software
-  const smallTouch = matchMedia('(pointer: coarse) and (max-width: 900px)').matches
-  const shadowSize = smallTouch ? 512 : 1024
+  renderer.shadowMap.needsUpdate = shadowSize > 0
+  rim.castShadow = shadowSize > 0
   rim.shadow.mapSize.set(shadowSize, shadowSize)
   Object.assign(rim.shadow.camera, { left: -3.8, right: 3.8, top: 3.4, bottom: -3.4, near: 0.2, far: 12 })
   rim.shadow.camera.updateProjectionMatrix()
-  rim.shadow.radius = 4
-  rim.shadow.intensity = 0.65
-  rim.shadow.normalBias = 0.009
+  rim.shadow.radius = 3
+  rim.shadow.intensity = 0.78
+  rim.shadow.normalBias = 0.004
   rim.shadow.bias = -0.00015
   car.group.traverse(part => {
-    if (part instanceof THREE.Mesh) part.castShadow = part.receiveShadow = !software
+    if (part instanceof THREE.Mesh) part.castShadow = part.receiveShadow = shadowSize > 0
   })
-  scene.add(rim)
+  scene.add(rim, rim.target)
   const front = car.group.getObjectByName('wheel-front-left')!.position
   const rear = car.group.getObjectByName('wheel-rear-left')!.position
   const axles = new THREE.Vector4(front.x, Math.abs(front.z), rear.x, Math.abs(rear.z))
@@ -183,13 +186,15 @@ function createStudio(
   })
   const mist = new THREE.Points(motes, mistMaterial)
   scene.add(mist)
-  const road = createRollingRoad(axles)
-  road.mesh.receiveShadow = !software
+  const road = createRollingRoad(axles, quality.tier === 'ultra')
+  // Mirror and main view share the same light set and shader variants.
+  if (quality.tier === 'ultra') scene.traverse(object => { if (object instanceof THREE.Light) object.layers.enable(2) })
+  road.mesh.receiveShadow = shadowSize > 0
   scene.add(road.mesh)
   const standOff = 9.2
   const silhouette = new THREE.WebGLRenderTarget(1,1)
   const matte = new THREE.MeshBasicMaterial({color:0xffffff, side:THREE.DoubleSide})
-  let bloom = !software && renderer.extensions.has('EXT_color_buffer_float') ? createStudioBloom(renderer,silhouette.texture) : undefined
+  const bloom = quality.post ? createStudioBloom(renderer, silhouette.texture, quality.msaa) : undefined
   const camera = new THREE.PerspectiveCamera(26, 1, 0.1, 40)
   const aim = new THREE.Vector3(-0.33, 0.45, 0),
     motion = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -200,17 +205,14 @@ function createStudio(
     lastFrame = 0,
     elapsed = 0,
     flowClock = 0,
-    slow = 0
+    ready = false
   const hero = host.closest<HTMLElement>('.laboratory')
   const restingX = car.group.position.x
   const shotTarget = new THREE.Vector3()
-  let stillWhenIdle = false
   let paused = false
-  let frameInterval = 1000 / 60 - 1
+  const frameInterval = 1000 / (quality.tier === 'low' ? 30 : 60) - 1
   let idleMix = 0
-  const minDpr = software ? 0.65 : 0.85
-  let dpr = Math.min(window.devicePixelRatio || 1, software ? 0.85 : smallTouch ? 1.25 : 1.65)
-  renderer.setPixelRatio(dpr)
+  let dpr = 1
   let studioWidth = 0, centerShift = 0, launchShift = 0
   const previousCenter = new THREE.Vector3(), center = new THREE.Vector3()
   const shutter = new THREE.Vector2()
@@ -237,8 +239,9 @@ function createStudio(
     const bounds = host.getBoundingClientRect()
     const { width, height } = bounds
     if (width < 1 || height < 1) return
+    dpr = Math.min(quality.density, Math.sqrt(quality.budget/(width * height))) * budget.scale
     if (Math.floor(width*dpr) !== canvas.width || Math.floor(height*dpr) !== canvas.height) {
-      renderer.setSize(width, height, false)
+      renderer.setDrawingBufferSize(width, height, dpr)
     }
     bloom?.resize(canvas.width, canvas.height)
     silhouette.setSize(Math.ceil(canvas.width/2),Math.ceil(canvas.height/2))
@@ -260,11 +263,33 @@ function createStudio(
     schedule()
   }
   function schedule() {
-    if (!frame && !dead && visible && !document.hidden) frame = requestAnimationFrame(draw)
+    if (!frame && !dead && (visible || !ready) && !document.hidden) frame = requestAnimationFrame(draw)
   }
+  const gl = renderer.getContext()
+  const parallel = gl.getExtension('KHR_parallel_shader_compile')
   function draw(now: number) {
     frame = 0
-    if (dead || !visible || document.hidden) return
+    if (dead || (!visible && ready) || document.hidden) return
+    // Cancellable equivalent of compileAsync's poll. An unmounted studio
+    // must never poll a program after disposing it or losing its context.
+    if (!ready && parallel && renderer.info.programs?.some(p =>
+      !gl.getProgramParameter(p.program, parallel.COMPLETION_STATUS_KHR))) {
+      schedule()
+      return
+    }
+    // On a direct Sessions/About landing, upload the meshes and fill the
+    // shadow cache once at thumbnail size, before the first return shot.
+    if (!studioWidth) {
+      if (!ready) {
+        camera.position.set(-7, 4, 5)
+        camera.lookAt(aim)
+        if (bloom) bloom.render(scene, camera, shutter, false)
+        else renderer.render(scene, camera)
+        ready = true
+        onReady()
+      }
+      return
+    }
     if (!dirty && now - lastFrame < frameInterval) {
       schedule()
       return
@@ -272,7 +297,7 @@ function createStudio(
     const interval = lastFrame ? now - lastFrame : 42
     const dt = Math.min(0.1, interval / 1000)
     lastFrame = now
-    const staticCamera = motion.matches || stillWhenIdle || paused
+    const staticCamera = motion.matches || paused
     if (!staticCamera) elapsed += dt
     // Absolute poses prevent cumulative camera error on Back, skip, and repeated launches.
     const direction = staticCamera ? undefined : hero?.dataset.flight
@@ -291,7 +316,15 @@ function createStudio(
     const travel = returning ? returnTravel(progress) : launching ? launchTravel(progress) : 0
     const movingShadow = car.group.position.x !== restingX + travel
     car.group.position.x = restingX + travel
-    if (movingShadow && renderer.shadowMap.enabled) renderer.shadowMap.needsUpdate = true
+    if (movingShadow && renderer.shadowMap.enabled) {
+      rim.position.x = 1.6 + travel
+      rim.target.position.x = travel
+      // Light, target and chassis translate together. Reproject the cached
+      // depth map rather than drawing 228k more triangles on every launch frame.
+      rim.updateMatrixWorld()
+      rim.target.updateMatrixWorld()
+      rim.shadow.updateMatrices(rim)
+    }
     road.setVehicleOffset(travel)
     airflow.group.position.x = travel
     const inReveal = !staticCamera && revealStart !== undefined && hero?.classList.contains('is-revealing')
@@ -333,7 +366,8 @@ function createStudio(
     const lift = Math.sin(elapsed * 0.17) * 0.16 + lightOffset.y * 0.72
     key.position.set(-3.55 * Math.cos(0.74 + sweep - overhead * 1.08), 3.85 + lift, 3.55 * Math.sin(0.74 + sweep - overhead * 1.08))
     key.target.position.set(-0.62 + sweep * 0.62, 0.28, lift * 0.12)
-    key.intensity = 89 * (motion.matches ? 1 : 0.27 + 0.73 * THREE.MathUtils.smoothstep(shotTime, 0.3, 1.14))
+    car.sweep.set(.12 + sweep * 1.26 - overhead * 1.4, lift + .22 * sweep)
+    key.intensity = 43 * (motion.matches ? 1 : 0.27 + 0.73 * THREE.MathUtils.smoothstep(shotTime, 0.3, 1.14))
     airflow.update(flowClock, staticCamera ? 1 : THREE.MathUtils.smoothstep(shotTime, 0.78, 1.65), thrust, launching ? ease(.24,.42)*(1-ease(.44,.515)) : 0)
     mist.position.x = Math.sin(elapsed * 0.085) * 0.22
     // A little extra clearance at mid-descent keeps both wings inside the frame.
@@ -388,7 +422,6 @@ function createStudio(
       }
       window.dispatchEvent(new CustomEvent('studio-emission', {detail:{shot,now,trails,ownership,receive,dpr}}))
     }
-    const started = performance.now()
     shutter.set(0,0)
     if (bloom && direction) {
       camera.updateMatrixWorld()
@@ -397,9 +430,9 @@ function createStudio(
         // The car-only shutter tracks projected velocity. Shorten the exposure as the rig catches up.
         shutter.set((center.x-previousCenter.x)*canvas.width,(center.y-previousCenter.y)*canvas.height)
           .multiplyScalar((launching ? 11 + 10*ease(.25,.44) : 25)/Math.max(interval,1))
-          .clampLength(0,launching ? 54 : 64)
+          .clampLength(0, (launching ? 54 : 64) * dpr)
           .multiplyScalar(launching ? 1-ease(.51,.63) : 1-ease(.61,.82))
-        if (shutter.lengthSq()<1) shutter.set(0,0)
+        if (shutter.lengthSq() < dpr*dpr) shutter.set(0,0)
         shutter.x/=canvas.width
         shutter.y/=canvas.height
       }
@@ -418,34 +451,19 @@ function createStudio(
       renderer.setRenderTarget(null)
     }
     airflow.setSilhouette(silhouette.texture,maskStrength)
-    if (bloom) bloom.render(scene, camera, shutter)
+    const reflected = quality.tier === 'ultra' && budget.reflection ? (1 - overhead) * (1 - THREE.MathUtils.smoothstep(Math.abs(travel), .8, 3.5)) : 0
+    road.reflectVehicle(renderer, scene, camera, reflected, now, dirty || !!direction || overhead > 0)
+    if (bloom) bloom.render(scene, camera, shutter, budget.bloom)
     else renderer.render(scene, camera)
     nodes.update(camera,flowClock,!staticCamera && !direction && shotTime>2.06,airflow.sampleParticle)
-    if (!staticCamera && !dirty && (performance.now() - started > 31 || interval > frameInterval * 2.25 + 12))
-      slow++
-    else slow = Math.max(0, slow - 1)
-    if (slow > 8) {
-      if (smallTouch && dpr > minDpr) {
-        dpr = Math.max(minDpr, dpr - 0.2)
-        renderer.setPixelRatio(dpr)
-        resize()
-      } else if (bloom || renderer.shadowMap.enabled) {
-        bloom?.dispose()
-        bloom = undefined
-        renderer.shadowMap.enabled = false
-      } else if (frameInterval < 25) {
-        frameInterval = 1000 / 30 - 1
-      } else if (dpr > minDpr) {
-        dpr = Math.max(minDpr, dpr - 0.25)
-        renderer.setPixelRatio(dpr)
-        resize()
-      } else {
-        stillWhenIdle = true
-        host.dataset.static = 'true'
-      }
-      slow = 0
+    if (!ready) {
+      ready = true
+      onReady()
     }
+    const adapt = !staticCamera && !dirty && !direction && shotTime > 2.06 &&
+      quality.tier !== 'low' && budget.observe(interval)
     dirty = false
+    if (adapt) resize()
     if (!staticCamera) schedule()
   }
   function refresh() {
@@ -457,7 +475,7 @@ function createStudio(
     refresh()
   }
   function inspectLight(event: PointerEvent) {
-    if (hero?.dataset.flight || motion.matches || stillWhenIdle || paused || event.buttons !== 0 || event.pointerType === 'touch') return
+    if (hero?.dataset.flight || motion.matches || paused || event.buttons !== 0 || event.pointerType === 'touch') return
     nodes.point(event)
     const bounds = lightSurface.getBoundingClientRect()
     pointer.set(
@@ -495,10 +513,10 @@ function createStudio(
   viewport.observe(host)
   sizes.observe(host)
   resize()
-  cancelAnimationFrame(frame)
-  frame = 0
-  draw(performance.now())
-  onReady()
+  void road.contactReady.then(refresh)
+  schedule()
+  if (bloom) bloom.compile(scene, camera)
+  else renderer.compile(scene, camera)
   return () => {
     dead = true
     cancelAnimationFrame(frame)
@@ -520,7 +538,7 @@ function createStudio(
     silhouette.dispose()
     matte.dispose()
     rim.shadow.dispose()
-    env.dispose()
+    env?.dispose()
     renderer.dispose()
     renderer.forceContextLoss()
     canvas.remove()

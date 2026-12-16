@@ -17,7 +17,7 @@ export function studioRig() {
         void main(){
           vec2 edge=abs(2.*vUv-1.);
           float diffuser=1.-smoothstep(.72,1.,max(edge.x,edge.y));
-          float bank=mix(.10,1.,pow(1.-vUv.y,.7));
+          float bank=mix(.06,1.,pow(1.-vUv.y,1.45));
           gl_FragColor=vec4(radiance*diffuser*bank,1.);
         }`,
     })
@@ -29,14 +29,15 @@ export function studioRig() {
     rig.add(card)
     emitters.push(emitter)
   }
-  // Ceiling silk, long side banks, rear kicker and the dim frontal bounce card.
-  softbox([-0.8, 4.8, 0.4], 6.6, 2.85, [3.3, 3.5, 3.8], 0.22)
-  softbox([1.3, 2.2, -4.3], 8.2, 0.72, [13, 13.2, 13.5], -0.12)
-  softbox([1.9, 1.45, 4.8], 6.1, 0.43, [12.5, 12.3, 11.9], 0.16)
-  softbox([4.6, 2.9, 0.6], 2.1, 1.8, [7.6, 7.8, 8.0])
-  softbox([2.4, 0.95, -3.8], 6.4, 0.31, [8.2, 8.4, 8.6], -0.09)
-  softbox([-5, 1.8, -1.3], 2.8, 1.7, [1.4, 1.45, 1.54])
-  // A narrow ceiling strip draws a long edge on the nose and halo.
-  softbox([-1.7, 3.5, -1.4], 6.8, 0.42, [14, 14.4, 15.2], -0.28)
+  // Broad bounce and edge lights in the PMREM. Negative space between the
+  // banks is as important as the bright cards on dark lacquer.
+  softbox([-1.6, 4.9, -.8], 6.6, 3.7, [3.8, 3.9, 4.05], -.34)
+  softbox([.45, 2.35, -4.3], 8.5, 1.34, [10.4,10.7,11.1], -.2)
+  softbox([1.1, 1.75, 4.4], 7.6, .86, [6.7, 6.6, 6.45], .12)
+  softbox([-4.9, 1.35, .2], 3.3, 1.1, [2.3, 2.36, 2.43], .19)
+  softbox([3.3, 3.6, .13], 3.1, .46, [12, 12.3, 12.7], -.1)
+  softbox([-.7, .28, -4.3], 6.8, .14, [8, 8.1, 8.25])
+  softbox([-.4, -1.9, 2.4], 5.8, 2.1, [.52,.51,.5], .12)
+  softbox([.6, .45, 4.4], 6, .31, [2.8,2.9,3.1], .055)
   return { rig, dispose() { panel.dispose(); emitters.forEach(material => material.dispose()) } }
 }
