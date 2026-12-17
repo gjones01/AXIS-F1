@@ -98,6 +98,30 @@ function finish(m: THREE.MeshPhysicalMaterial): Surface | undefined {
   }
 }
 
+// The wheels spin about local Z. The stock planar UV projection gives the
+// entire rim one rotating brush direction, making the whole face flash in
+// the softbox. Follow the lathe marks around the axle instead. Supply the
+// tangent explicitly so the angular UV seam can't flip the highlight.
+function wheelTangents(g: THREE.BufferGeometry) {
+  const pos = g.getAttribute('position')
+  const normals = g.getAttribute('normal')
+  const tangents = new THREE.BufferAttribute(new Float32Array(pos.count * 4), 4)
+  const n = new THREE.Vector3(), t = new THREE.Vector3()
+  for (let i = 0; i < pos.count; i++) {
+    n.fromBufferAttribute(normals, i).normalize()
+    t.set(-pos.getY(i), pos.getX(i), 0).projectOnPlane(n)
+    // A hub vertex on the axle has no unique circumferential direction.
+    if (t.lengthSq() < 1e-8) {
+      if (Math.abs(n.x) < .9) t.set(1, 0, 0)
+      else t.set(0, 1, 0)
+      t.projectOnPlane(n)
+    }
+    t.normalize()
+    tangents.setXYZW(i, t.x, t.y, t.z, 1)
+  }
+  g.setAttribute('tangent', tangents)
+}
+
 export function finishVehicle(group: THREE.Group, compact: boolean, visibility: Uint8Array | undefined, sweep: THREE.Vector2) {
   const maps = new Map<Surface, ReturnType<typeof surfaceMaps>>()
   function mapFor(surface: Surface) {
@@ -121,10 +145,13 @@ export function finishVehicle(group: THREE.Group, compact: boolean, visibility: 
     installStudioLighting(m, sweep, compact)
     if (!surface || compact) return
 
+    // The chassis shares both metal materials. Only change wheel geometry.
+    const wheel = mesh.parent?.userData.rollingRadius > 0
+    if (wheel) wheelTangents(g)
     const uv = new Float32Array(pos.count * 2)
     for (let i=0; i<pos.count; i++) {
       const x=pos.getX(i), y=pos.getY(i), z=pos.getZ(i)
-      if (surface === 'rubber') {
+      if (wheel) {
         uv[2*i] = Math.atan2(y,x) * 2 / Math.PI
         uv[2*i+1] = 1.45*z + 3.1*Math.hypot(x,y)
       } else {
