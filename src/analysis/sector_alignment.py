@@ -35,9 +35,9 @@ What this module does not claim
 
 Measured versus estimated
 -------------------------
-``OfficialTiming`` and ``LapSample`` carry column values only. ``AlignedAxis``,
-``AlignedChannels``, ``delta_s`` and ``AlignmentUncertainty`` are all estimates
-produced by interpolation and are returned in clearly separate fields.
+``OfficialTiming`` and ``LapSample`` carry column values only. The common grid,
+aligned channels, ``delta_s`` and uncertainty are estimates. DRS changes
+retain each lap's source clock independently of the common grid.
 """
 
 from __future__ import annotations
@@ -69,6 +69,7 @@ GRID_POINTS = 2000            # samples on the returned common axis
 MIN_SAMPLES = 50              # below this a lap is not worth aligning
 SECTOR_SUM_TOLERANCE_S = 0.05  # sector times must add up to the lap duration
 MAX_DISTANCE_JITTER_M = 0.10  # maximum excursion below prior cumulative distance
+MAX_FIX_AGE_S = 0.35  # coverage on each side of a recorded position
 
 
 class AlignmentError(RuntimeError):
@@ -160,7 +161,7 @@ class AlignedAxis:
 
 @dataclass(frozen=True)
 class AlignedChannels:
-    """One lap's channels interpolated onto the common axis (all estimated)."""
+    """Aligned channels and the lap's separate elapsed-time DRS events."""
 
     driver_code: str
     lap_number: int
@@ -170,6 +171,7 @@ class AlignedChannels:
     brake: np.ndarray
     positions: list | None = None
     gear: list[int | None] | None = None
+    drs_events: list[tuple[float, int | None]] | None = None
 
 
 @dataclass(frozen=True)
@@ -285,7 +287,7 @@ LAP_SQL = """
 
 SAMPLE_SQL = """
     SELECT t.elapsed_s, t.rel_distance, t.distance_m,
-           t.speed_kmh, t.throttle_pct, t.brake, t.x, t.y, t.gear
+           t.speed_kmh, t.throttle_pct, t.brake, t.x, t.y, t.gear, t.drs
     FROM telemetry_samples t
     WHERE t.lap_id = %s
     ORDER BY t.sample_index
@@ -350,6 +352,8 @@ def _fetch_samples(conn, lap_id: int) -> dict[str, np.ndarray]:
         series["xy"] = np.asarray([row[6:8] for row in rows], dtype=float)
     if len(rows[0]) >= 9:
         series["gear"] = np.asarray([row[8] for row in rows], dtype=float)
+    if len(rows[0]) >= 10:
+        series["drs"] = np.asarray([row[9] for row in rows], dtype=float)
     return series
 
 
@@ -427,6 +431,24 @@ def _step_interp(query: np.ndarray, xp: np.ndarray, fp: np.ndarray) -> np.ndarra
     """Value of the last sample at or before each query (for boolean channels)."""
     index = np.searchsorted(xp, query, side="right") - 1
     return fp[np.clip(index, 0, len(fp) - 1)]
+
+
+def _drs_events(times: np.ndarray, states: np.ndarray) -> list[tuple[float, int | None]]:
+    """Keep state changes on the source clock so short activations survive any grid.
+
+    TracingInsights-Archive/2025 tel.py maps FastF1 10, 12 and 14 to 1.
+    Here 1 means open, 0 closed and None unknown. A gap beyond the reach
+    of both adjacent position fixes also breaks continuity.
+    """
+    events: list[tuple[float, int | None]] = []
+    for i, (time, raw) in enumerate(zip(times, states, strict=True)):
+        if (i and time - times[i - 1] > 2 * MAX_FIX_AGE_S
+                and events[-1][1] is not None):
+            events.append((float(times[i - 1] + MAX_FIX_AGE_S), None))
+        state = int(raw) if raw in (0, 1) else None
+        if not events or events[-1][1] != state:
+            events.append((float(time), state))
+    return events
 
 
 def _sector_uncertainty(series_ref: dict[str, np.ndarray],
@@ -598,7 +620,7 @@ def _build_result(session: SessionSelector, reference: LapSelector,
             closest = np.where(aligned_time-times[left] < times[right]-aligned_time, left, right)
             positions = [
                 series["xy"][j].tolist()
-                if abs(times[j]-t) <= .35 and np.isfinite(series["xy"][j]).all() else None
+                if abs(times[j]-t) <= MAX_FIX_AGE_S and np.isfinite(series["xy"][j]).all() else None
                 for t, j in zip(aligned_time, closest)
             ]
         return AlignedChannels(
@@ -606,6 +628,7 @@ def _build_result(session: SessionSelector, reference: LapSelector,
             driver_code=selector.driver_code,
             lap_number=selector.lap_number,
             elapsed_s=aligned_time,
+            drs_events=_drs_events(times, series["drs"]) if "drs" in series else None,
             speed_kmh=np.interp(grid, mapped, series["speed_kmh"]),
             throttle_pct=np.interp(grid, mapped, series["throttle_pct"]),
             brake=_step_interp(grid, mapped, series["brake"]),

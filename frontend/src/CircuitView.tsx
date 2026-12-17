@@ -2,13 +2,13 @@ import { useEffect, useLayoutEffect, useId, useRef, useState } from 'react'
 import { Box, Orbit } from 'lucide-react'
 import { Outline, type Circuit } from './Archive'
 
-import { markerPoint, type LapMap } from './lap-map'
+import type { LapMap } from './lap-map'
 
-import type { CameraMode, drawCircuit } from './circuit-scene'
+import type { CameraMode, CircuitDriver, drawCircuit } from './circuit-scene'
 
-export type MarkerFrame = (reference?: number, compare?: number) => void
+export type MarkerFrame = (...frame: [] | [ref:number,cmp:number,refTime:number,cmpTime:number]) => void
 
-export default function CircuitView({ circuit, sessionId, map, index=0, comparisonIndex=index, markerFrame, drivers }: { circuit: Circuit; sessionId: string; map?:LapMap|null; index?:number; comparisonIndex?:number; markerFrame?: React.RefObject<MarkerFrame | null>; drivers?: [string,string] }) {
+export default function CircuitView({ circuit, sessionId, map, index=0, comparisonIndex=index, markerFrame, drivers, playing=false, simultaneous=false }: { circuit: Circuit; sessionId: string; map?:LapMap|null; index?:number; comparisonIndex?:number; markerFrame?: React.RefObject<MarkerFrame | null>; drivers?: CircuitDriver[]; playing?:boolean; simultaneous?:boolean }) {
   const host = useRef<HTMLDivElement>(null)
   const [active, setActive] = useState(!!map)
   const [status, setStatus] = useState('')
@@ -16,6 +16,11 @@ export default function CircuitView({ circuit, sessionId, map, index=0, comparis
   const overlay = useRef<HTMLDivElement>(null)
   const scene = useRef<ReturnType<typeof drawCircuit>|null>(null)
   const [mode,setMode]=useState<CameraMode>('overview')
+  const running=useRef(playing)
+  useLayoutEffect(()=>{
+    running.current=playing
+    scene.current?.setPlaying(playing)
+  },[playing])
   const modeRef=useRef(mode)
   modeRef.current=mode
   const sample = useRef([index,comparisonIndex])
@@ -23,8 +28,14 @@ export default function CircuitView({ circuit, sessionId, map, index=0, comparis
   const frameSample=useRef<number[] | null>(null)
   function markers() {
     if(!map) return
-    const [ref,cmp]=frameSample.current ?? sample.current
-    if(scene.current) {scene.current.setSamples(ref,cmp,!!frameSample.current); return}
+    const frame=frameSample.current
+    const [ref,cmp]=frame ?? sample.current
+    if(scene.current) {
+      const refTime=frame?.[2] ?? map.telemetry[0].elapsed_s[ref]
+      const cmpTime=frame?.[3] ?? (simultaneous ? refTime : map.telemetry[1].elapsed_s[ref])
+      scene.current.setSamples(ref,cmp,refTime,cmpTime,!!frame)
+      return
+    }
     if(!overlay.current) return
     const svg=host.current?.parentElement?.querySelector('svg')
     const matrix=svg?.getScreenCTM()
@@ -32,21 +43,21 @@ export default function CircuitView({ circuit, sessionId, map, index=0, comparis
     Array.from(overlay.current.children).forEach((el,i)=>{
       const dot=el as HTMLElement
       const idx=i===0?ref:cmp
-      const p=frameSample.current ? map.playback[i](idx) : markerPoint(i===0?map.reference:map.compare,idx)
+      const p=map.playback[i](idx)
       dot.hidden=!p || !matrix
       if(!p || !matrix) return
-      const pos=new DOMPoint(...p).matrixTransform(matrix)
+      const pos=new DOMPoint(p.x,p.z).matrixTransform(matrix)
       dot.style.left=pos.x-rect.x+'px';dot.style.top=pos.y-rect.y+'px'
     })
   }
   useLayoutEffect(()=>{
     if(!markerFrame) return
-    markerFrame.current=(reference,compare)=>{
-      frameSample.current=reference===undefined ? null : [reference,compare ?? reference]
+    markerFrame.current=(...frame)=>{
+      frameSample.current=frame.length ? frame : null
       markers()
     }
     return ()=>{markerFrame.current=null}
-  },[markerFrame,map,active])
+  },[markerFrame,map,active,simultaneous])
   useLayoutEffect(()=>{if (!frameSample.current) markers()},[index,comparisonIndex,map,active])
   useEffect(()=>{
     if(!map || !overlay.current) return
@@ -66,7 +77,8 @@ export default function CircuitView({ circuit, sessionId, map, index=0, comparis
     import('./circuit-scene')
       .then(({ drawCircuit }) => {
         if (cancelled) return
-        scene.current = drawCircuit(el, map?.points ?? circuit.points,map)
+        scene.current = drawCircuit(el, map?.points ?? circuit.points,map,sessionId,drivers)
+        scene.current.setPlaying(running.current)
         scene.current.setMode(modeRef.current)
         markers()
         setStatus('Drag to orbit · Arrow keys to rotate')
@@ -80,7 +92,7 @@ export default function CircuitView({ circuit, sessionId, map, index=0, comparis
       scene.current?.dispose()
       scene.current=null
     }
-  }, [active, circuit, map])
+  }, [active, circuit, map, sessionId, drivers])
   return (
     <div className="circuit-view">
       <div className="print-grid" />
@@ -91,9 +103,9 @@ export default function CircuitView({ circuit, sessionId, map, index=0, comparis
         {map && active && drivers ? <div className="circuit-modes" role="group" aria-label="Circuit camera">
           {(['overview','reference','compare'] as const).map((next,i)=><button key={next} type="button"
             className={next} aria-pressed={mode===next}
-            aria-label={i===0?'Overview':'Follow '+next+' lap '+drivers[i-1]}
+            aria-label={i===0?'Overview':'Follow '+next+' lap '+drivers[i-1].code}
             onClick={()=>{setMode(next);scene.current?.setMode(next)}}>
-            {i===0?'Overview':drivers[i-1]}
+            {i===0?'Overview':drivers[i-1].code}
           </button>)}
         </div> : <button
           className="ghost mini"
@@ -116,4 +128,3 @@ export default function CircuitView({ circuit, sessionId, map, index=0, comparis
     </div>
   )
 }
-

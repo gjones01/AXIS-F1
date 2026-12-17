@@ -14,11 +14,12 @@ export function studioQuality(gl: WebGL2RenderingContext, smallTouch: boolean) {
     : discrete && samples[0] >= 4 && cores >= 8 ? 'ultra' : 'high'
   const compact = tier === 'balanced' || tier === 'low'
   const shadowSize = { low: 0, balanced: 512, high: 1024, ultra: 2048 }[tier]
+  const mirrorWidth = { low: 0, balanced: 384, high: 640, ultra: 896 }[tier]
   const budget = { low: 320000, balanced: 420000, high: 1200000, ultra: 2100000 }[tier]
   const density = { low: .9, balanced: smallTouch ? 1.65 : 1, high: 1.3, ultra: 1.75 }[tier]
   const post = !constrained && (!compact || !!samples[0])
   const msaa = post && (!compact || cores >= 6) ? Math.min(samples[0] || 0, 4) : 0
-  return { tier, software, compact, half, shadowSize, post, msaa, budget, density }
+  return { tier, software, compact, half, shadowSize, mirrorWidth, post, msaa, budget, density }
 }
 
 // Time windows avoid reacting to isolated shader, navigation or resize stalls.

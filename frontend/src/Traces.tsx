@@ -2,9 +2,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import uPlot from 'uplot'
 import 'uplot/dist/uPlot.min.css'
 import { Play, Pause, RotateCcw } from 'lucide-react'
-import { signed, type Comparison } from './api'
+import { signed, type Comparison, type Driver } from './api'
 
-import { markerIndex, useLapMap } from './lap-map'
+import { markerIndex, motionIndex, useLapMap } from './lap-map'
 import CircuitView, { type MarkerFrame } from './CircuitView'
 import { circuits } from './Archive'
 import { bindChartGestures, nearest, type ChartControls, type Domain } from './chart-gestures'
@@ -191,9 +191,15 @@ function Trace({
   )
 }
 
-export default function Traces({ data, sessionId }: { data: Comparison; sessionId:string }) {
+export default function Traces({ data, sessionId, drivers }: { data: Comparison; sessionId:string; drivers: Driver[] }) {
   const { axis, series, delta_s } = data.estimated
   const map=useLapMap(series)
+  const entries=useMemo(() => (['reference','compare'] as const).map(role => ({
+    code: data.meta[role].driver_code,
+    team: drivers.find(driver=>driver.driver_code===data.meta[role].driver_code)?.team_name ?? '',
+    lap: data.meta[role].lap_number,
+    duration: data.measured.lap_duration_s[role],
+  })), [drivers, data.meta, data.measured])
   const progress=axis.progress
   const full: Domain=[progress[0]*100,progress[progress.length-1]*100]
   const [domain,setDomain]=useState<Domain>(full)
@@ -261,7 +267,13 @@ export default function Traces({ data, sessionId }: { data: Comparison; sessionI
       const cmpMarker=simultaneous
         ? (t>=durations.compare ? compareTimes.length-1 : markerIndex(compareTimes,t,0,compareTimes.length-1))
         : refMarker
-      markerFrame.current?.(refMarker,cmpMarker)
+      const refPose=motionIndex(times,refMarker)
+      // Full replays share a clock. In aligned mode each lap reaches
+      // this station at its own time. Never blend DRS state codes.
+      const k=Math.floor(refPose)
+      const otherTime=simultaneous ? t : compareTimes[k]+
+        (compareTimes[Math.ceil(refPose)]-compareTimes[k])*(refPose-k)
+      markerFrame.current?.(refPose,simultaneous ? motionIndex(compareTimes,cmpMarker) : refPose,t,otherTime)
       // Keep the finish sample for the recorded finish, even when the nearest
       // grid point would round up a fraction of a second earlier.
       setIndex(t>=refEnd ? last : Math.max(first,Math.min(last - (times[last]>=refEnd-.002 ? 1 : 0),nearest(times,t))))
@@ -288,7 +300,7 @@ export default function Traces({ data, sessionId }: { data: Comparison; sessionI
         const box=e.currentTarget.getBoundingClientRect()
         e.currentTarget.style.setProperty('--inspection-angle',((e.clientX-box.left)/box.width*6-3).toFixed(2)+'deg')
       }} onPointerLeave={e=>e.currentTarget.style.removeProperty('--inspection-angle')}>
-        {circuits[sessionId] && <CircuitView circuit={circuits[sessionId]} sessionId={sessionId} map={map} drivers={[data.meta.reference.driver_code,data.meta.compare.driver_code]} markerFrame={markerFrame} index={index} comparisonIndex={compareIndex}/>}
+        {circuits[sessionId] && <CircuitView circuit={circuits[sessionId]} sessionId={sessionId} map={map} drivers={entries} playing={playing} simultaneous={simultaneous} markerFrame={markerFrame} index={index} comparisonIndex={simultaneous ? motionIndex(compareTimes,compareIndex) : index}/>}
         {map && <p className="quality-line">{simultaneous ? 'Circuit markers share elapsed lap time.' : 'Circuit markers show aligned lap distance.'}</p>}
         <div className="lap-position"><span>Reference lap progress · S{sector}</span><strong>{pct.toFixed(1)}<small>%</small></strong></div>
         <div className="lap-ruler" aria-hidden="true">

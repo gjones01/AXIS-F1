@@ -208,6 +208,7 @@ def test_result_is_json_serialisable(spa) -> None:
     assert set(payload["elapsed"]) == {"reference", "compare"}
     assert set(payload["elapsed"]["reference"]) == {
         "driver_code", "lap_number", "elapsed_s", "speed_kmh", "throttle_pct", "brake", "positions", "gear",
+        "drs_events",
     }
     assert payload["samples"][0]["samples"] == 745
     assert payload["uncertainty"]["stated_seconds"] > 0
@@ -229,3 +230,14 @@ def test_cumulative_distance_reversal_rejected():
     with pytest.raises(AlignmentError, match="distance_m decreases"):
         _alignment_series({"distance_m": np.array([100., 99.95, 99.90, 99.85])},
                           LapSelector("RUS", 12), [])
+
+
+def test_drs_preserves_short_pulses_and_marks_unknown_samples():
+    from src.analysis.sector_alignment import _drs_events
+
+    times = np.array([0., .02, .035, .1, .2, .3, .4, .5, 1.5, 1.6])
+    codes = np.array([0, 1, 0, 1, np.nan, 8, 12, 1, 1, 0])
+    assert _drs_events(times, codes) == [
+        (0., 0), (.02, 1), (.035, 0), (.1, 1), (.2, None),
+        (.5, 1), (.85, None), (1.5, 1), (1.6, 0),
+    ]

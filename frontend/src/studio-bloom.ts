@@ -7,6 +7,9 @@ export function createStudioBloom(renderer: THREE.WebGLRenderer, silhouette: THR
   const glowStrength = { value: 0 }
   const shutter = new THREE.Vector2()
   const pixel = new THREE.Vector2()
+  const span = new THREE.Vector4()
+  const gradient = new THREE.Vector2()
+  const taps = samples > 1 ? 18 : 10
   const vertexShader = `varying vec2 uvScreen;
     void main(){ uvScreen=position.xy*.5+.5; gl_Position=vec4(position.xy,0.,1.); }`
   const extract = new THREE.ShaderMaterial({
@@ -22,22 +25,29 @@ export function createStudioBloom(renderer: THREE.WebGLRenderer, silhouette: THR
         +bright(vec2(-1.,1.))+bright(vec2(1.,-1.))),1.);}`,
   })
   const composite = new THREE.ShaderMaterial({
-    uniforms: { glowStrength, source: { value: beauty.texture }, highlights: { value: highlights.texture }, silhouette: { value: silhouette }, shutter: { value: shutter }, pixel: { value: pixel } },
+    uniforms: { glowStrength, source: { value: beauty.texture }, highlights: { value: highlights.texture }, silhouette: { value: silhouette }, shutter: { value: shutter },
+      span: { value: span }, gradient: { value: gradient }, pixel: { value: pixel } },
     depthTest: false, depthWrite: false, vertexShader,
-    fragmentShader: `varying vec2 uvScreen; uniform sampler2D source, highlights, silhouette; uniform vec2 pixel, shutter; uniform float glowStrength;
+    fragmentShader: `varying vec2 uvScreen; uniform sampler2D source, highlights, silhouette; uniform vec2 pixel, shutter, gradient; uniform vec4 span; uniform float glowStrength;
       void main() {
         vec4 base=texture2D(source,uvScreen);
         if(dot(shutter,shutter)>0.) {
           vec4 exposure=vec4(0.);
           float coverage=0.;
-          for(int i=1;i<=8;i++){
-            float age=float(i)/8.;
-            vec2 uv=uvScreen+shutter*age;
-            float weight=(1.-.65*age)*texture2D(silhouette,uv).r;
+          // Estimate rigid-body screen velocity between the projected axles.
+          // Keep a fixed per-pixel sampling phase, so spokes and wishbones
+          // blur continuously instead of leaving regularly spaced copies.
+          float phase=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+          vec2 velocity=shutter+gradient*clamp(dot(uvScreen-span.xy,span.zw),-.66,.66);
+          for(int i=0;i<${taps};i++){
+            float age=(float(i)+phase)/float(${taps});
+            vec2 uv=uvScreen+velocity*age;
+            float weight=(1.-smoothstep(.08,1.,age))*texture2D(silhouette,uv).r;
             exposure+=texture2D(source,uv)*weight;
             coverage+=weight;
           }
-          base=base*(1.-coverage*.092)+exposure*.092;
+          float blend=1.24/float(${taps});
+          base+=blend*(exposure-base*coverage);
         }
         vec3 glow=vec3(0.);
         if (glowStrength > 0.) for(int x=-1;x<=1;x++) for(int y=-1;y<=1;y++){
@@ -62,6 +72,15 @@ export function createStudioBloom(renderer: THREE.WebGLRenderer, silhouette: THR
   pass.frustumCulled = false
   const camera = new THREE.Camera()
   return {
+    // Projected endpoints are NDC. Convert the chord to UV and normalise
+    // by squared length so a half-chord produces a weight of one half.
+    shutterProfile(front:THREE.Vector3, tail:THREE.Vector3, previous:THREE.Vector2, scale:number) {
+      const x=(tail.x-front.x)*.5, y=(tail.y-front.y)*.5
+      const len2=Math.max(.01,x*x+y*y)
+      span.set(.5+.25*(tail.x+front.x),.5+.25*(tail.y+front.y),x/len2,y/len2)
+      gradient.set(x-previous.x,y-previous.y).multiplyScalar(2*scale).clampLength(0,.04)
+      previous.set(x,y)
+    },
     compile(scene: THREE.Scene, lens: THREE.Camera) {
       // Match the color space and tone mapping of each real draw.
       renderer.setRenderTarget(beauty)
@@ -81,6 +100,7 @@ export function createStudioBloom(renderer: THREE.WebGLRenderer, silhouette: THR
       renderer.setRenderTarget(beauty)
       renderer.render(scene, lens)
       shutter.copy(velocity)
+      gradient.clampLength(0, .9 * velocity.length())
       glowStrength.value = glow ? .021 : 0
       if (glow) {
         renderer.setRenderTarget(highlights)

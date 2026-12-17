@@ -913,7 +913,29 @@ footer span {
 .circuit-canvas {
   position: absolute;
   inset: 0;
+  overflow: hidden;
+  border-radius: 3px;
 }
+.circuit-canvas:not(:empty)::after {
+  content:""; position:absolute; inset:0; pointer-events:none;
+  background:radial-gradient(ellipse at center, transparent 46%, #03040422 72%, #02020378 112%);
+}
+.circuit-callout {
+  position:absolute; left:0; top:0; z-index:1; pointer-events:none;
+  font:600 10px/15px var(--mono); background:#090a0de8; border-radius:2px;
+  border-bottom:1.5px solid; padding:0 4px; white-space:nowrap;
+  margin-left:24px; margin-top:24px; will-change:transform
+}
+.circuit-callout::before {
+  position:absolute; content:""; top:0; left:0; width:23px; height:1px;
+  transform:rotate(-135deg); transform-origin:left; background:currentColor;
+  box-shadow:0 0 2px #0008;
+}
+.circuit-callout[data-left=true] { translate:-100% 0; margin-left:-24px }
+.circuit-callout[data-left=true]::before { left:100%; transform:rotate(-45deg) }
+.circuit-callout[data-above=true] { margin-top:-40px }
+.circuit-callout[data-above=true]::before { top:100%; transform:rotate(135deg) }
+.circuit-callout[data-above=true][data-left=true]::before { transform:rotate(45deg) }
 .circuit-canvas canvas {
   max-width: 100%;
   touch-action: none;

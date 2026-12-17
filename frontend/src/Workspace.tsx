@@ -84,7 +84,7 @@ function DriverControls({
   )
 }
 
-function Results({ data, sessionId }: { data: Comparison; sessionId:string }) {
+function Results({ data, sessionId, drivers }: { data: Comparison; sessionId:string; drivers: Driver[] }) {
   const { meta, measured: m, coverage, uncertainty } = data
   return (
     <div className="results">
@@ -157,7 +157,7 @@ function Results({ data, sessionId }: { data: Comparison; sessionId:string }) {
         </div>
       )}
       <Suspense fallback={<p role="status">Loading telemetry charts…</p>}>
-        <Traces data={data} sessionId={sessionId} />
+        <Traces data={data} sessionId={sessionId} drivers={drivers} />
       </Suspense>
       <details className="limitations">
         <summary>
@@ -171,7 +171,9 @@ function Results({ data, sessionId }: { data: Comparison; sessionId:string }) {
           {uncertainty.note} Changes below {uncertainty.stated_seconds.toFixed(3)} s are within the stated
           alignment uncertainty.
         </p>
-        <p>Replay follows the reference lap clock. Both markers show aligned lap progress.</p>
+        <p>Replay uses the recorded lap times. The charts compare equal lap progress. The circuit shows separate qualifying runs, so the cars can overlap.</p>
+        <p>Track widths, kerbs and runoff are visual approximations based on the lap paths. Car sizes are exaggerated in overview.</p>
+        <p>Wingtip trails illustrate recorded DRS use. They don’t indicate actual condensation.</p>
         {!coverage.complete_lap && <p>Readings hold at the last available sample when telemetry ends early.</p>}
         {!data.estimated.series.reference.positions?.some(Boolean) && <p>Reference lap coordinates unavailable.</p>}
         {!data.estimated.series.compare.positions?.some(Boolean) && <p>Comparison lap coordinates unavailable.</p>}
@@ -280,7 +282,7 @@ export default function Workspace({ session, cue }: { session: Session; cue: (ty
         </span>
       </div>
       {active && result.error && <ErrorLine message={result.error} retry={run} />}
-      {active && result.data && <Results data={result.data} sessionId={session.id} />}
+      {active && result.data && <Results data={result.data} sessionId={session.id} drivers={list} />}
     </section>
   )
 }

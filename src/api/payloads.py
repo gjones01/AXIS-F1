@@ -93,6 +93,7 @@ def _estimated(result: AlignmentResult) -> dict:
             "throttle_pct": _rounded(channels.throttle_pct, 0),
             "brake": [int(round(value)) for value in channels.brake],
             "gear": channels.gear if channels.gear is not None else [None] * len(channels.brake),
+            "drs_events": channels.drs_events,
         }
         for role, channels in result.elapsed.items()
     }
@@ -175,8 +176,8 @@ def _uncertainty(result: AlignmentResult) -> dict:
 
 def _limitations(result: AlignmentResult) -> list[str]:
     return list(result.caveats) + [
-        "measured timings are exact column values; every value under `estimated` "
-        "comes from interpolation",
+        "lap and sector times are recorded. Chart values use the aligned grid. "
+        "DRS changes use each lap's recorded timestamps",
         "series are rounded for display (elapsed and delta to 1 ms, distance to "
         "0.1 m, progress to 1e-5 of a lap)",
     ]

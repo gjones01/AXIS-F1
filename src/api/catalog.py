@@ -134,14 +134,14 @@ DRIVERS_SQL = """
            count(l.lap_id) FILTER (
                WHERE EXISTS (SELECT 1 FROM telemetry_samples t WHERE t.lap_id = l.lap_id)
            ) AS laps_with_telemetry,
-           min(l.lap_duration) AS best_lap_s
+           min(l.lap_duration) AS best_lap_s, se.team_name
     FROM laps l
     JOIN session_entries se ON se.entry_id = l.entry_id
     JOIN sessions s ON s.session_id = se.session_id
     JOIN events e ON e.event_id = s.event_id
     JOIN drivers d ON d.driver_id = se.driver_id
     WHERE e.year = %s AND e.event_name = %s AND s.session_type = %s
-    GROUP BY d.abbreviation, d.first_name, d.last_name
+    GROUP BY d.abbreviation, d.first_name, d.last_name, se.team_name
     ORDER BY min(l.lap_duration) NULLS LAST, d.abbreviation
 """
 
@@ -199,6 +199,7 @@ def session_drivers(conn: psycopg.Connection, session: SessionRef) -> list[dict]
         {
             "driver_code": row[0],
             "full_name": f"{row[1]} {row[2]}".strip(),
+            "team_name": row[6],
             "laps": int(row[3]),
             "laps_with_telemetry": int(row[4]),
             "best_lap_s": float(row[5]) if row[5] is not None else None,

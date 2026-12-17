@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 export interface Session {
   id: string
@@ -13,6 +13,7 @@ export interface Session {
 export interface Driver {
   driver_code: string
   full_name: string
+  team_name?: string | null
   laps_with_telemetry: number
   best_lap_s: number | null
 }
@@ -27,7 +28,7 @@ export interface LapRef {
   lap_number: number
 }
 export type Pair<T> = { reference: T; compare: T }
-export type Series = { positions?: ([number,number] | null)[] | null; speed_kmh: number[]; throttle_pct: number[]; brake: number[]; gear?: (number | null)[]; elapsed_s: number[] }
+export type Series = { drs_events?: import('./drs').DrsEvent[] | null; positions?: ([number,number] | null)[] | null; speed_kmh: number[]; throttle_pct: number[]; brake: number[]; gear?: (number | null)[]; elapsed_s: number[] }
 export interface Comparison {
   meta: Pair<LapRef> & { grid_points: number }
   measured: {

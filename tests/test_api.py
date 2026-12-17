@@ -79,6 +79,15 @@ def test_drivers_are_listed_fastest_first(client) -> None:
     assert best == sorted(best)
 
 
+def test_drivers_use_the_team_entered_for_each_session(client) -> None:
+    for session, teammate in ((AUSTRALIA, "LAW"), (SPA, "TSU")):
+        response = client.get(f"/api/sessions/{session}/drivers")
+        assert response.status_code == 200
+        teams = {d["driver_code"]: d["team_name"] for d in response.json()["drivers"]}
+        assert teams[teammate] == teams["VER"] == "Red Bull Racing"
+        assert teams["TSU" if teammate == "LAW" else "LAW"] == "Racing Bulls"
+
+
 def test_laps_report_eligibility(client) -> None:
     response = client.get(f"/api/sessions/{SPA}/laps", params={"driver_code": "VER"})
     assert response.status_code == 200
@@ -156,6 +165,14 @@ def test_compare_respects_grid_points(client) -> None:
     body = response.json()
     assert body["meta"]["grid_points"] == 120
     assert len(body["estimated"]["delta_s"]) == 120
+    # Original Spa qualifying timestamps, independent of the 120-point grid.
+    series = body["estimated"]["series"]
+    assert series["reference"]["drs_events"] == [
+        [0., 1], [3.42, 0], [23.5, 1], [30.78, 0], [99.82, 1],
+    ]
+    assert series["compare"]["drs_events"] == [
+        [0., 1], [3.26, 0], [23.1, 1], [30.54, 0], [99.54, 1],
+    ]
 
 
 def test_compare_rejects_different_sessions(client) -> None:

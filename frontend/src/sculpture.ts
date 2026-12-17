@@ -5,7 +5,7 @@ import { createRollingRoad } from './road'
 import { createStudioBloom } from './studio-bloom'
 
 import { studioQuality, frameBudget } from './studio-quality'
-import { studioRig } from './studio-rig'
+import { studioRig, studioHaze } from './studio-rig'
 
 interface Vehicle {
   group: THREE.Group
@@ -106,7 +106,7 @@ function createStudio(
   revealStart?: number,
 ) {
   const budget = frameBudget()
-  const { shadowSize, compact } = quality
+  const { shadowSize, compact, mirrorWidth } = quality
   renderer.setClearColor(0, 0)
   renderer.transmissionResolutionScale = 0.5
   renderer.toneMapping = THREE.ACESFilmicToneMapping
@@ -142,15 +142,16 @@ function createStudio(
   // The static back strip casts a cached depth map. Rotating slicks retain their silhouette.
   rim.position.set(1.6, 4.8, -3.4)
   renderer.shadowMap.enabled = shadowSize > 0
-  renderer.shadowMap.type = THREE.PCFShadowMap
+  renderer.shadowMap.type = compact ? THREE.PCFSoftShadowMap : THREE.VSMShadowMap
   renderer.shadowMap.autoUpdate = false
   renderer.shadowMap.needsUpdate = shadowSize > 0
   rim.castShadow = shadowSize > 0
   rim.shadow.mapSize.set(shadowSize, shadowSize)
   Object.assign(rim.shadow.camera, { left: -3.8, right: 3.8, top: 3.4, bottom: -3.4, near: 0.2, far: 12 })
   rim.shadow.camera.updateProjectionMatrix()
-  rim.shadow.radius = 3
-  rim.shadow.intensity = 0.78
+  rim.shadow.radius = 4.2
+  rim.shadow.blurSamples = 7
+  rim.shadow.intensity = .72
   rim.shadow.normalBias = 0.004
   rim.shadow.bias = -0.00015
   car.group.traverse(part => {
@@ -186,9 +187,11 @@ function createStudio(
   })
   const mist = new THREE.Points(motes, mistMaterial)
   scene.add(mist)
-  const road = createRollingRoad(axles, quality.tier === 'ultra')
+  const haze = !compact && quality.post ? studioHaze() : null
+  if (haze) scene.add(haze.beam)
+  const road = createRollingRoad(axles, mirrorWidth)
   // Mirror and main view share the same light set and shader variants.
-  if (quality.tier === 'ultra') scene.traverse(object => { if (object instanceof THREE.Light) object.layers.enable(2) })
+  if (mirrorWidth) scene.traverse(object => { if (object instanceof THREE.Light) object.layers.enable(2) })
   road.mesh.receiveShadow = shadowSize > 0
   scene.add(road.mesh)
   const standOff = 9.2
@@ -216,6 +219,8 @@ function createStudio(
   let studioWidth = 0, centerShift = 0, launchShift = 0
   const previousCenter = new THREE.Vector3(), center = new THREE.Vector3()
   const shutter = new THREE.Vector2()
+  const nose = new THREE.Vector3(), tail = new THREE.Vector3(), previousSpan = new THREE.Vector2()
+  let reflectMix = 1
   let previousShot = -1
   let finishReturnJoin = false
   // Sample only the aft portion of the existing stream tubes. Farther points
@@ -369,6 +374,7 @@ function createStudio(
     car.sweep.set(.12 + sweep * 1.26 - overhead * 1.4, lift + .22 * sweep)
     key.intensity = 43 * (motion.matches ? 1 : 0.27 + 0.73 * THREE.MathUtils.smoothstep(shotTime, 0.3, 1.14))
     airflow.update(flowClock, staticCamera ? 1 : THREE.MathUtils.smoothstep(shotTime, 0.78, 1.65), thrust, launching ? ease(.24,.42)*(1-ease(.44,.515)) : 0)
+    if (haze) haze.strength.value = .065 * (1-overhead) * (1-.82*thrust)
     mist.position.x = Math.sin(elapsed * 0.085) * 0.22
     // A little extra clearance at mid-descent keeps both wings inside the frame.
     const clearance = Math.sin(Math.PI * overhead) * Math.max(0.11, (camera.aspect - 1.65) * 0.42)
@@ -426,12 +432,17 @@ function createStudio(
     if (bloom && direction) {
       camera.updateMatrixWorld()
       center.set(car.group.position.x,.44,0).project(camera)
+      const shutterTime=(launching ? 11 + 10*ease(.25,.44) : 25)/Math.max(interval,1)
+      const envelope=launching ? 1-ease(.51,.63) : 1-ease(.61,.82)
+      nose.set(car.group.position.x+front.x,.44,0).project(camera)
+      tail.set(car.group.position.x+rear.x,.44,0).project(camera)
+      bloom.shutterProfile(nose,tail,previousSpan,shot===previousShot ? shutterTime*envelope : 0)
       if (shot === previousShot && center.z < 1 && Math.abs(center.x)<2.4) {
         // The car-only shutter tracks projected velocity. Shorten the exposure as the rig catches up.
         shutter.set((center.x-previousCenter.x)*canvas.width,(center.y-previousCenter.y)*canvas.height)
-          .multiplyScalar((launching ? 11 + 10*ease(.25,.44) : 25)/Math.max(interval,1))
+          .multiplyScalar(shutterTime)
           .clampLength(0, (launching ? 54 : 64) * dpr)
-          .multiplyScalar(launching ? 1-ease(.51,.63) : 1-ease(.61,.82))
+          .multiplyScalar(envelope)
         if (shutter.lengthSq() < dpr*dpr) shutter.set(0,0)
         shutter.x/=canvas.width
         shutter.y/=canvas.height
@@ -451,8 +462,14 @@ function createStudio(
       renderer.setRenderTarget(null)
     }
     airflow.setSilhouette(silhouette.texture,maskStrength)
-    const reflected = quality.tier === 'ultra' && budget.reflection ? (1 - overhead) * (1 - THREE.MathUtils.smoothstep(Math.abs(travel), .8, 3.5)) : 0
-    road.reflectVehicle(renderer, scene, camera, reflected, now, dirty || !!direction || overhead > 0)
+    // The illuminated floor spans ±7 m. Keep its reflection through the
+    // entire pass, fading only when the back of the car clears that area.
+    // Ease adaptive changes so that dropping a reflection pass under load
+    // never produces an abrupt flash across the whole studio floor.
+    reflectMix = THREE.MathUtils.damp(reflectMix,budget.reflection ? 1 : 0,7,dt)
+    const reflected = mirrorWidth && reflectMix > .005 ?
+      reflectMix * (1 - THREE.MathUtils.smoothstep(Math.abs(travel), 7, 10)) : 0
+    road.reflectVehicle(renderer, scene, camera, reflected, now, dirty || !!direction || overhead > 0, shutter)
     if (bloom) bloom.render(scene, camera, shutter, budget.bloom)
     else renderer.render(scene, camera)
     nodes.update(camera,flowClock,!staticCamera && !direction && shotTime>2.06,airflow.sampleParticle)
@@ -531,6 +548,7 @@ function createStudio(
     disposeVehicle(car)
     motes.dispose()
     mistMaterial.dispose()
+    haze?.dispose()
     nodes.dispose()
     airflow.dispose()
     road.dispose()

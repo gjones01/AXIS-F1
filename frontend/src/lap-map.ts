@@ -1,39 +1,9 @@
 import { useMemo } from 'react'
+import { replayPaths } from './circuit-motion'
 import type { Comparison } from './api'
 
 type Point = [number, number]
 
-// The aligned grid is uniform in distance, but its nearest recorded XY fixes
-// can repeat or bunch up. Redistribute travel locally along the original
-// polyline. Work in arc length so smoothing cannot cut across a corner.
-function playbackPath(path: (number[] | null)[]) {
-  const arc = new Float64Array(path.length)
-  const travel = new Float64Array(path.length)
-  for (let start = 0; start < path.length;) {
-    if (!path[start]) { start++; continue }
-    let end = start
-    while (end + 1 < path.length && path[end + 1]) {
-      const a = path[end]!, b = path[end + 1]!
-      arc[end + 1] = arc[end] + Math.hypot(b[0]-a[0], b[1]-a[1])
-      end++
-    }
-    for (let i=start; i<=end; i++) {
-      travel[i] = i===start || i===end ? arc[i] :
-        (arc[Math.max(start,i-2)] + 4*arc[i-1] + 6*arc[i] + 4*arc[i+1] + arc[Math.min(end,i+2)]) / 16
-    }
-    start = end + 1
-  }
-  return (index: number) => {
-    const i = Math.floor(index), j = Math.ceil(index)
-    if (!path[i] || !path[j]) return null
-    const distance = travel[i] + (travel[j]-travel[i])*(index-i)
-    let k = i
-    while (k>0 && path[k-1] && arc[k]>distance) k--
-    while (path[k+1] && arc[k+1]<=distance) k++
-    if (!path[k+1] || arc[k]>=distance) return path[k]
-    return markerPoint(path,k+(distance-arc[k])/(arc[k+1]-arc[k]))
-  }
-}
 export function useLapMap(series: Comparison['estimated']['series']) {
   return useMemo(()=>{
     const ref=series.reference.positions ?? [], cmp=series.compare.positions ?? []
@@ -54,10 +24,33 @@ export function useLapMap(series: Comparison['estimated']['series']) {
       if(gap) breaks.add(points.length)
       points.push(p); gap=false
     }
-    return {reference,compare,playback:[playbackPath(reference), playbackPath(compare)],points,breaks,path:points.map((p,i)=>(breaks.has(i)?'M':'L')+p.join(' ')).join(' ')}
+    // Undo SVG normalization and convert the imported decimetres to metres.
+    const metresPerUnit=.1/scale
+    return {
+      telemetry:[series.reference, series.compare],
+      braking:series.reference.brake.map((value,i)=>Math.max(value,series.compare.brake[i] ?? 0)),
+      metresPerUnit, sampleCount:Math.max(reference.length,compare.length),
+      playback:replayPaths(reference,compare,metresPerUnit),points,breaks,
+      path:points.map((p,i)=>(breaks.has(i)?'M':'L')+p.join(' ')).join(' '),
+    }
   },[series])
 }
 export type LapMap = NonNullable<ReturnType<typeof useLapMap>>
+
+// Between samples, use the same velocity on both sides of a timing knot.
+// The harmonic mean of adjacent speeds gives monotone Hermite tangents.
+// Each slope is bounded by twice the interval speed, so no overshoot or
+// reversal. Integer stations and the numerical telemetry stay unchanged.
+export function motionIndex(times:number[], index:number) {
+  const i=Math.floor(index), f=index-i
+  if(!f) return index
+  const dt=times[i+1]-times[i]
+  if(!(dt>0)) return index
+  const previous=times[i]-times[i-1], next=times[i+2]-times[i+1]
+  const a=previous>0 ? 2*dt/(previous+dt) : 1
+  const b=next>0 ? 2*dt/(next+dt) : 1
+  return index + f*(1-f)*((a-1)*(1-f)-(b-1)*f)
+}
 
 // Fractional indices are render coordinates only. Exact times select exact vertices.
 export function markerIndex(times: number[], t: number, first: number, last: number) {
@@ -70,13 +63,4 @@ export function markerIndex(times: number[], t: number, first: number, last: num
     else high=mid
   }
   return low+(t-times[low])/(times[high]-times[low])
-}
-
-export function markerPoint(path: (number[] | null)[], index: number) {
-  const left=Math.floor(index), a=path[left]
-  if (left===index || !a) return a
-  const b=path[left+1]
-  if (!b) return null
-  const f=index-left
-  return [a[0]+(b[0]-a[0])*f, a[1]+(b[1]-a[1])*f]
 }

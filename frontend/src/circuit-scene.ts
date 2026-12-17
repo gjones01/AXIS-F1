@@ -1,222 +1,367 @@
-﻿import * as THREE from 'three'
+import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-
-import { markerPoint, type LapMap } from './lap-map'
+import type { LapMap } from './lap-map'
+import { daylightProbe, turfBlades } from './circuit-daylight'
+import { buildRoad } from './circuit-road'
+import { wingVortices } from './wing-vortices'
+import { flapOpening } from './drs'
+import { createMiniatures } from './miniature'
+import { frameBudget, studioQuality } from './studio-quality'
 
 export type CameraMode = 'overview' | 'reference' | 'compare'
+export interface CircuitDriver { code:string; team:string; lap:number; duration:number }
 
-export function drawCircuit(host: HTMLElement, points: number[][], map?: LapMap | null) {
-  const breaks = map?.breaks
-  const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' })
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
-  const el = renderer.domElement
-  host.appendChild(el)
-  el.tabIndex = 0
-  el.setAttribute('aria-label', 'Circuit. Drag or use arrow keys to rotate.')
-  const scene = new THREE.Scene()
-  const camera = new THREE.OrthographicCamera(-100, 100, 66, -66, 1, 650)
-  camera.position.set(16, 165, 100)
-  const controls = new OrbitControls(camera, el)
-  controls.enablePan = false
-  controls.enableZoom = false
-  controls.maxPolarAngle = 1.2
-  const vertices: number[] = []
-  const colors: number[] = []
-  const indices: number[] = []
-  const asphalt = new THREE.Color(map ? 0x393d43 : 0x95bedc)
-  const shoulder = new THREE.Color(map ? 0x82878b : 0xbad4e7)
-  const n = breaks ? points.length : points.length - 1
-  for (let i = 0; i < n; i++) {
-    const [x, y] = points[i],
-      prev = breaks?.has(i) ? points[i] : points[(i - 1 + n) % n],
-      nextIndex = (i + 1) % n,
-      next = breaks?.has(nextIndex) ? points[i] : points[nextIndex]
-    const tangent = new THREE.Vector2(next[0] - prev[0], next[1] - prev[1]).normalize()
-    for (const lateral of [-1.2, -1.07, 1.07, 1.2]) {
-      vertices.push(x - 90 - lateral * tangent.y, 0, y - 55 + lateral * tangent.x)
-      const color = Math.abs(lateral) === 1.2 ? shoulder : asphalt
-      colors.push(color.r, color.g, color.b)
+const {clamp,lerp,smoothstep}=THREE.MathUtils
+const broadcast=new THREE.Vector3(18,34,30).normalize()
+const distance=4100
+
+// Fit actual projected points, not an axis-aligned box. Long, narrow venues
+// benefit from a landscape view. Only the overview uses this orientation.
+function overviewFrame(plan:THREE.BufferGeometry) {
+  const position=plan.getAttribute('position')
+  const origin=new THREE.Vector3(), overhead=new THREE.Vector3()
+  let best=Infinity, w=0, h=0
+  for(let k=-12;k<12;k++){
+    const a=k*Math.PI/24, c=Math.cos(a), s=Math.sin(a)
+    let l=Infinity,r=-Infinity,b=Infinity,t=-Infinity
+    for(let i=0;i<position.count;i+=4) {
+      const x=position.getX(i),z=position.getZ(i)
+      const u=c*x-s*z, v=s*x+c*z
+      l=Math.min(l,u);r=Math.max(r,u)
+      b=Math.min(b,v);t=Math.max(t,v)
     }
-    if (breaks?.has(nextIndex)) continue
-    for (let strip = 0; strip < 3; strip++) {
-      const a = i * 4 + strip, b = nextIndex * 4 + strip
-      indices.push(a, a + 1, b + 1, a, b + 1, b)
-    }
+    const score=Math.max((r-l)/2,(t-b)*.83)
+    if(score>=best) continue
+    best=score
+    w=r-l;h=(t-b)*.83
+    origin.set((c*(r+l)+s*(t+b))/2,0,(c*(t+b)-s*(r+l))/2)
+    overhead.set(.67*s,1,.67*c).normalize()
   }
-  const geometry = new THREE.BufferGeometry()
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3))
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
-  geometry.setIndex(indices)
-  geometry.computeVertexNormals()
-  const material = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    side: THREE.DoubleSide,
-    roughness: map ? .94 : .36,
-    metalness: map ? .04 : .32,
-  })
-  const mesh = new THREE.Mesh(geometry, material)
-  scene.add(mesh, new THREE.AmbientLight(0xcbdef8, 1.6))
-  const light = new THREE.DirectionalLight(0xffffff, 3)
-  light.position.set(-30, 80, 60)
-  scene.add(light)
-  const overview = camera.position.clone()
-  const followOffset = new THREE.Vector3(18, 32, 30)
-  const rigOffset = new THREE.Vector3(), panOffset = new THREE.Vector3(), aim = new THREE.Vector3()
-  const motion = matchMedia('(prefers-reduced-motion: reduce)')
-  const globe = new THREE.SphereGeometry(1, 16, 12)
-  const haloCanvas=document.createElement('canvas')
-  haloCanvas.width=haloCanvas.height=32
-  const ctx=haloCanvas.getContext('2d')!
-  const gradient=ctx.createRadialGradient(16,16,2,16,16,16)
-  gradient.addColorStop(0,'#fff');gradient.addColorStop(1,'transparent')
-  ctx.fillStyle=gradient;ctx.fillRect(0,0,32,32)
-  const haloTexture=new THREE.CanvasTexture(haloCanvas)
-  const haloMaterials: THREE.SpriteMaterial[]=[]
-  const orbs = [0x72bdff, 0xffad72].map((color, i) => {
-    const finish = new THREE.MeshStandardMaterial({
-      color:i ? 0xde6618 : 0x2575bd, emissive:color, emissiveIntensity:.48, metalness:.12, roughness:.28,
-      depthTest:false, depthWrite:false,
-    })
-    const orb = new THREE.Mesh(globe, finish)
-    const haloMaterial=new THREE.SpriteMaterial({map:haloTexture,color,transparent:true,
-      opacity:.22, blending:THREE.AdditiveBlending, depthTest:false,depthWrite:false})
-    haloMaterials.push(haloMaterial)
-    const halo=new THREE.Sprite(haloMaterial)
-    halo.scale.setScalar(4.3)
-    orb.add(halo)
-    orb.visible=false
-    orb.renderOrder=2+i
-    scene.add(orb)
-    return orb
-  })
-  const grid = new THREE.GridHelper(240, 40, 0x363b41, 0x282c31)
-  grid.material.transparent=true
-  grid.material.opacity=.28
-  grid.position.y=-.04
-  if(map) scene.add(grid)
+  return {origin,overhead,w,h}
+}
 
-  let mode: CameraMode='overview'
-  let settling=false, enteringMode=false, frame=0, previous=0, height=1
-  let visible=false
+export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|null,
+                            sessionId='', drivers:CircuitDriver[] = []) {
+  const renderer=new THREE.WebGLRenderer({alpha:true,antialias:true,stencil:!!map,powerPreference:'low-power'})
+  const el=renderer.domElement
+  const gl=renderer.getContext() as WebGL2RenderingContext
+  const quality=studioQuality(gl,matchMedia('(pointer:coarse)').matches)
+  const budget=frameBudget()
+  renderer.toneMapping=THREE.ACESFilmicToneMapping
+  renderer.toneMappingExposure=1.02
+  renderer.shadowMap.enabled=!quality.compact
+  renderer.shadowMap.type=THREE.PCFSoftShadowMap
+  renderer.shadowMap.autoUpdate=false
+  const track=buildRoad(points,sessionId,map,invalidate)
+  const scene=new THREE.Scene()
+  const camera=new THREE.OrthographicCamera(-1,1,1,-1,1,9000)
+  const controls=new OrbitControls(camera,el)
+  controls.enablePan=false
+  controls.enableZoom=false
+  controls.maxPolarAngle=1.15
+  const {origin,overhead,w,h}=overviewFrame(track.plan.geometry)
+  const direction=overhead.clone()
+  camera.position.copy(origin).addScaledVector(direction,distance)
+  controls.target.copy(origin)
+  controls.update()
+  const probe=map && quality.half && !quality.software ? daylightProbe(renderer) : null
+  if(probe) {
+    scene.environment=probe.texture
+    scene.environmentIntensity=.71
+  }
+  const vegetation=map && track.turf && !quality.compact ? turfBlades() : null
+  if(vegetation) {
+    // The apron slopes down nearly to the grass roots. Mask the visible
+    // pavement to keep individual tips out of gutters and recessed kerbs.
+    for(const part of track.road.children) {
+      const surface=(part as THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>).material
+      surface.stencilWrite=true
+      surface.stencilRef=1
+      surface.stencilZPass=THREE.ReplaceStencilOp
+    }
+    scene.add(vegetation.mesh)
+  }
+  const sun=new THREE.DirectionalLight(0xffeed0,3.08)
+  const sky=new THREE.HemisphereLight(0xddeaff,0x8d8170,probe ? .87 : 1.98)
+  sun.position.set(-16,19,-10)
+  sun.castShadow=renderer.shadowMap.enabled
+  const shadowSize=quality.tier==='ultra' ? 1024 : 512
+  sun.shadow.mapSize.set(shadowSize,shadowSize)
+  Object.assign(sun.shadow.camera,{left:-23,right:23,top:23,bottom:-23,near:1,far:68})
+  sun.shadow.camera.updateProjectionMatrix()
+  sun.shadow.bias=-.00018
+  sun.shadow.normalBias=.018
+  track.road.children.forEach(m=>{m.receiveShadow=m.castShadow=true})
+  track.ground.receiveShadow=true
+  scene.add(sky,sun,sun.target,track.road,track.plan,track.ground)
+
+  const fleet=map ? createMiniatures() : null
+  const cars=fleet?.cars ?? []
+  const effects=cars.map((_,i)=>{
+    const events=map!.telemetry[i].drs_events ?? []
+    const wake=events.some(e=>e[1]===1) ? wingVortices(map!,i,quality.compact) : null
+    if(wake) scene.add(wake.mesh)
+    const times=map!.telemetry[i].elapsed_s
+    const end=Math.min(drivers[i].duration,times[times.length-1])
+    return {events,wake,end,index:0,time:0}
+  })
+  cars.forEach((car,i)=>{
+    car.setTeam(drivers[i]?.team ?? '')
+    car.group.visible=false
+    scene.add(car.group)
+  })
+  // These are independent laps. The selected body gets its own depth range
+  // when the cars coincide, without displacing either vehicle in world space.
+  let selected=0
+  const progress=[0,0]
+  cars.forEach(({group},i)=>{
+    group.children.forEach(obj=>{
+      if(!obj.castShadow) return
+      obj.onBeforeRender=()=>{if(i===selected) gl.depthRange(0,.997)}
+      obj.onAfterRender=()=>{if(i===selected) gl.depthRange(0,1)}
+    })
+  })
+  const labels=cars.map((_,i)=>{
+    const label=document.createElement('span')
+    const d=drivers[i]
+    label.className='circuit-callout '+(i?'cmp':'ref')
+    label.textContent=d?.code ?? (i?'B':'A')
+    if(d && drivers[1-i]?.code===d.code) label.textContent+=' L'+d.lap
+    label.setAttribute('aria-hidden','true')
+    host.appendChild(label)
+    return label
+  })
+  el.tabIndex=0
+  el.setAttribute('aria-label','Circuit overview. Drag or use arrow keys to rotate.')
+  host.prepend(el)
+
+  const motion=matchMedia('(prefers-reduced-motion: reduce)')
+  let mode:CameraMode='overview'
+  let visible=false,disposed=false,frame=0,lastPlayback=0
+  let width=1,height=1,span=1,full=1
+  let changing=false, startTime=-1, clockRunning=false
+  const from=new THREE.Vector3(),startDirection=new THREE.Vector3()
+  const aim=origin.clone(),goal=origin.clone()
+  const anchors=cars.map(()=>new THREE.Vector3())
+  let startSpan=1
   function invalidate() {
-    if(visible && !document.hidden && !frame) frame=requestAnimationFrame(draw)
+    if(!frame && !disposed && visible && !document.hidden) frame=requestAnimationFrame(draw)
+  }
+  function frameView() {
+    camera.left=-span*width/height/2
+    camera.right=-camera.left
+    camera.top=span/2
+    camera.bottom=-camera.top
+    camera.updateProjectionMatrix()
+  }
+  function resolution() {
+    const density=quality.compact ? (quality.software ? 1 : 1.6) : 2
+    renderer.setDrawingBufferSize(width,height,Math.min(density,Math.sqrt(480000/(width*height)))*budget.scale)
+    el.style.width='100%'
+    el.style.height='100%'
+  }
+  function resize() {
+    if (!host.clientWidth || !host.clientHeight) return
+    width=host.clientWidth
+    height=host.clientHeight
+    resolution()
+    // Fit the projected bounds, including room for the two timing labels.
+    full=Math.max(200,w*height/width,h)*1.22
+    if(!changing) span=mode==='overview' ? full : closeSpan()
+    frameView()
+    invalidate()
+  }
+  function closeSpan(){return clamp(height*.094,15,19)}
+  function placeLabels(){
+    for(let i=0;i<labels.length;i++){
+      const car=cars[i].group,p=anchors[i]
+      p.copy(car.position)
+      p.y+=.96*car.scale.x
+      p.project(camera)
+      p.x=(1+p.x)*width*.5
+      p.y=(1-p.y)*height*.5
+      labels[i].hidden=!car.visible || p.x<0 || p.x>width || p.y<0 || p.y>height
+    }
+    for(let i=0;i<labels.length;i++){
+      const label=labels[i],{x,y}=anchors[i]
+      if(label.hidden) continue
+      // Keep a consistent corner per driver while following. Switching
+      // quadrants at every pass made the tag jump across its own car.
+      const other=anchors[1-i]
+      const near=mode==='overview' && !labels[1-i].hidden && Math.abs(x-other.x)<94
+      const margin=label.textContent!.length>3 ? 82 : 54
+      const left=x<margin ? false : x>width-margin ? true :
+        near && Math.abs(x-other.x)>18 && Math.abs(y-other.y)<46 ? x<other.x : i===0
+      const above=y>44 && (y>height-44 || (near && Math.abs(y-other.y)>16 ? y<other.y : i===0))
+      label.dataset.left=String(left)
+      label.dataset.above=String(above)
+      label.style.transform='translate3d('+x.toFixed(2)+'px,'+y.toFixed(2)+'px,0)'
+    }
   }
   function draw(now:number) {
     frame=0
-    if (!visible || document.hidden) return
-    const dt=previous ? Math.min((now-previous)/1000,.05) : 1/60
-    previous=now
-    let moving=false
-    if(settling && (mode==='overview' || orbs[mode==='reference'?0:1].visible)) {
-      const follow=mode!=='overview'
-      const offset = follow ? followOffset : overview
-      const zoom = follow ? 6.4 : 1
-      aim.set(0,0,0)
-      if (follow) {
-        aim.copy(orbs[mode==='reference'?0:1].position)
-        aim.y += 1.1
-      }
-      // Ease the change of shot. After it settles, the rig translates exactly
-      // with the interpolated orb, including on scrubs and fast playback.
-      if (enteringMode) {
-        panOffset.subVectors(controls.target, aim)
-        rigOffset.subVectors(camera.position, controls.target)
-        enteringMode = false
-      }
-      const blend=motion.matches ? 1 : 1-Math.exp(-dt*10)
-      panOffset.multiplyScalar(1-blend)
-      rigOffset.lerp(offset,blend)
-      camera.zoom+=(zoom-camera.zoom)*blend
-      moving=rigOffset.distanceToSquared(offset)>.0004 ||
-        panOffset.lengthSq()>.0004 || Math.abs(camera.zoom-zoom)>.001
-      if(!moving) {
-        rigOffset.copy(offset); panOffset.set(0,0,0); camera.zoom=zoom
-        settling=false; controls.enabled=!follow
-      }
-      controls.target.copy(aim).add(panOffset)
-      camera.position.copy(controls.target).add(rigOffset)
-      camera.lookAt(controls.target)
-      camera.updateProjectionMatrix()
-      if(!moving && !follow) controls.update()
+    if(!visible || disposed || document.hidden) return
+    const following=mode!=='overview'
+    const subject=cars[selected]?.group
+    if(!following) goal.copy(origin)
+    else if(subject?.visible) {
+      goal.copy(subject.position)
+      goal.y+=.9
     }
-    const units=(camera.top-camera.bottom)/(camera.zoom*height)
-    orbs[0].scale.setScalar(4.6*units)
-    orbs[1].scale.setScalar(3.1*units)
+    const targetSpan=following ? closeSpan() : full
+    if(changing) {
+      if(startTime<0) startTime=now
+      const t=motion.matches ? 1 : smoothstep(now-startTime,0,650)
+      // Interpolate the framing logarithmically. Pan first on the way down,
+      // then zoom, so the target stays in frame even on a long circuit.
+      span=Math.exp(lerp(Math.log(startSpan),Math.log(targetSpan),t))
+      const pan=following ? 1-Math.pow(1-t,6) : Math.pow(t,6)
+      aim.lerpVectors(from,goal,pan)
+      direction.lerpVectors(startDirection,following ? broadcast : overhead,t).normalize()
+      if(t>=1) {
+        changing=false
+        controls.enabled=!following
+      }
+    } else if(following) {
+      // Once the transition has settled the rig translates with the car.
+      // A frame-dependent chase offset would kick on slow frames and at 4×.
+      aim.copy(goal)
+    }
+    if(following || changing || !controls.enabled || startTime>=0) {
+      controls.target.copy(aim)
+      camera.position.copy(aim).addScaledVector(direction,distance)
+      camera.lookAt(aim)
+      frameView()
+      if(!changing) {
+        startTime=-1
+        if(!following) controls.update()
+      }
+    }
+
+    const detail=span<height*2.8
+    track.plan.visible=!detail
+    track.road.visible=detail
+    if(detail) track.selectDeck(span<220 ? progress[selected] : -1)
+    track.detail.value=1-smoothstep(span,45,320)
+    const size=Math.max(1,span/height*3.55)
+    for(const car of cars) {
+      car.group.scale.setScalar(size)
+      car.setOverview(!detail)
+    }
+    vegetation?.update(aim,span,motion.matches ? 0 : effects[0]?.time ?? 0,budget.scale)
+    camera.updateMatrixWorld()
+    for(let i=0;i<effects.length;i++){
+      const {wake,time,index,events}=effects[i]
+      if(!wake) continue
+      if(!cars[i].group.visible || time>effects[i].end || span>48) wake.mesh.visible=false
+      else wake.update(time,index,events,camera,1-smoothstep(span,22,48))
+    }
+    sun.shadow.intensity=.88*(1-smoothstep(span,38,65))
+    if(span<65 && renderer.shadowMap.enabled){
+      sun.target.position.copy(aim)
+      sun.position.set(-16,19,-10).add(aim)
+      renderer.shadowMap.needsUpdate=true
+    }
     renderer.render(scene,camera)
-    if(moving) invalidate()
-    else previous=0
+    placeLabels()
+    if(changing && !clockRunning) invalidate()
   }
-  function setSamples(ref:number, cmp:number, playback=false) {
-    if(!map) return
-    for(const [i,orb] of orbs.entries()) {
-      const index=i===0?ref:cmp
-      const p=playback ? map.playback[i](index) : markerPoint(i===0?map.reference:map.compare,index)
-      orb.visible=!!p
-      if(p) orb.position.set(p[0]-90,.4,p[1]-55)
+  // The telemetry frame already renders both poses and the camera. Avoid
+  // scheduling a second camera-only pass ahead of the next replay tick.
+  function setPlaying(playing:boolean) {
+    clockRunning=playing
+    if(!playing) {
+      lastPlayback=0
+      invalidate()
     }
-    if(mode!=='overview') settling=true
-    if (playback && visible && !document.hidden) {
+  }
+  function setSamples(ref:number,cmp:number,refTime:number,cmpTime:number,running=false) {
+    if(!map) return
+    const last=map.sampleCount-1
+    progress[0]=ref/last
+    progress[1]=cmp/last
+    for(let i=0;i<cars.length;i++){
+      const car=cars[i]
+      const effect=effects[i]
+      effect.time=i===0 ? refTime : cmpTime
+      effect.index=i===0 ? ref : cmp
+      const opening=effect.time>effect.end ? 0 : flapOpening(effect.events,effect.time,motion.matches)
+      car.flap.rotation.z=lerp(-.61,-.04,opening)
+      const pose=map.playback[i](effect.index)
+      car.group.visible=!!pose
+      if(!pose) continue
+      car.group.position.set((pose.x-90)*map.metresPerUnit,0,(pose.z-55)*map.metresPerUnit)
+      car.group.rotation.y=pose.yaw
+      car.pose(pose.distance,pose.steer)
+    }
+    if (running && visible && !document.hidden) {
       cancelAnimationFrame(frame)
-      draw(performance.now())
-    } else invalidate()
+      const now=performance.now()
+      if(lastPlayback && !changing && now-lastPlayback<120 && budget.observe(now-lastPlayback)) resolution()
+      lastPlayback=now
+      draw(now)
+    } else {
+      lastPlayback=0
+      invalidate()
+    }
   }
   function setMode(next:CameraMode) {
     if(next===mode) return
-    mode=next; controls.enabled=false; settling=true; enteringMode=true
+    from.copy(controls.target)
+    startDirection.subVectors(camera.position,controls.target).normalize()
+    startSpan=span
+    mode=next
+    selected=next==='compare' ? 1 : 0
+    el.setAttribute('aria-label',mode==='overview' ? 'Circuit overview. Drag or use arrow keys to rotate.' :
+      'Following '+(drivers[selected]?.code ?? next))
+    controls.enabled=false
+    startTime=-1
+    changing=true
     invalidate()
   }
-  controls.addEventListener('change', invalidate)
-  const key = (e: KeyboardEvent) => {
-    const direction = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].indexOf(e.key)
-    if (!controls.enabled || direction < 0) return
+  function key(e:KeyboardEvent) {
+    const index=['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].indexOf(e.key)
+    if(!controls.enabled || index<0) return
     e.preventDefault()
-    const spherical = new THREE.Spherical().setFromVector3(camera.position)
-    if (direction < 2) spherical.theta += direction === 0 ? -0.12 : 0.12
-    else spherical.phi = THREE.MathUtils.clamp(spherical.phi + (direction === 2 ? -0.1 : 0.1), 0.08, 1.2)
-    camera.position.setFromSpherical(spherical)
+    const s=new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target))
+    if(index<2) s.theta+=index===0 ? -.12 : .12
+    else s.phi=clamp(s.phi+(index===2 ? -.1 : .1),.08,1.15)
+    camera.position.setFromSpherical(s).add(controls.target)
     controls.update()
   }
-  el.addEventListener('keydown', key)
-  const resize = () => {
-    const w = host.clientWidth,
-      h = host.clientHeight
-    if (!w || !h) return
-    height=h
-    renderer.setSize(w, h)
-    const half = Math.max(56, (96 * h) / w)
-    camera.top = half
-    camera.bottom = -half
-    camera.left = (-half * w) / h
-    camera.right = -camera.left
-    camera.updateProjectionMatrix()
-    controls.update()
-    invalidate()
-  }
-  const observer = new ResizeObserver(resize)
+  controls.addEventListener('change',invalidate)
+  el.addEventListener('keydown',key)
+  const observer=new ResizeObserver(resize)
   observer.observe(host)
-  const viewport = new IntersectionObserver(([entry])=>{
+  const viewport=new IntersectionObserver(([entry])=>{
     visible=entry.isIntersecting
-    previous=0
+    lastPlayback=0
     invalidate()
   })
   viewport.observe(host)
   document.addEventListener('visibilitychange',invalidate)
   resize()
+  for(const car of cars) car.group.visible=true
+  renderer.compile(scene,camera)
+  for(const car of cars) car.group.visible=false
   function dispose() {
+    disposed=true
     cancelAnimationFrame(frame)
-    grid.geometry.dispose();grid.material.dispose()
-    haloTexture.dispose();haloMaterials.forEach(mat=>mat.dispose())
-    globe.dispose();orbs.forEach(orb=>orb.material.dispose())
+    observer.disconnect()
     viewport.disconnect()
     document.removeEventListener('visibilitychange',invalidate)
-    observer.disconnect()
-    el.removeEventListener('keydown', key)
+    el.removeEventListener('keydown',key)
     controls.dispose()
-    geometry.dispose()
-    material.dispose()
+    labels.forEach(label=>label.remove())
+    track.dispose()
+    for(const effect of effects) effect.wake?.dispose()
+    fleet?.dispose()
+    probe?.dispose()
+    vegetation?.dispose()
+    sun.shadow.dispose()
     renderer.dispose()
     renderer.forceContextLoss()
     el.remove()
   }
-  return {dispose,setSamples,setMode}
+  return {dispose,setSamples,setMode,setPlaying}
 }

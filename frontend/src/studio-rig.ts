@@ -39,5 +39,54 @@ export function studioRig() {
   softbox([-.7, .28, -4.3], 6.8, .14, [8, 8.1, 8.25])
   softbox([-.4, -1.9, 2.4], 5.8, 2.1, [.52,.51,.5], .12)
   softbox([.6, .45, 4.4], 6, .31, [2.8,2.9,3.1], .055)
+  // Broad low reflectors pick out the diffuser, arches and tyre shoulders.
+  softbox([1.7, .98, 3.6], 1.2, 2.95, [4.5,4.55,4.7], -.31)
+  softbox([-.75, -.62, -2.45], 5.7, 1.2, [.91,.90,.90], .035)
   return { rig, dispose() { panel.dispose(); emitters.forEach(material => material.dispose()) } }
+}
+
+
+// Analytic single scattering for the rear strip. Trace to the closest point
+// on its axis, then integrate a Gaussian cross-section along the view ray.
+// The cone bounds the work and its back faces depth-test against the car.
+export function studioHaze() {
+  const height = 4.4
+  const geometry = new THREE.CylinderGeometry(.26,1.4,height,28,1,true)
+  const strength = { value: 0 }
+  const material = new THREE.ShaderMaterial({
+    side:THREE.BackSide, transparent:true, depthWrite:false,
+    uniforms:{strength},
+    vertexShader:`
+      varying vec3 localRay;
+      varying vec3 eye;
+      void main(){
+        eye = (cameraPosition - modelMatrix[3].xyz) * mat3(modelMatrix);
+        localRay = position - eye;
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+      }`,
+    fragmentShader:`
+      uniform float strength;
+      varying vec3 eye;
+      varying vec3 localRay;
+      void main(){
+        vec3 ray = normalize(localRay);
+        float s2 = max(.07,dot(ray.xz,ray.xz));
+        float t = max(0.,-dot(eye.xz,ray.xz)/s2);
+        vec3 samplePoint = eye + ray*t;
+        float reach = clamp(.5-samplePoint.y/4.4,0.,1.);
+        float radius = mix(.26,1.4,reach);
+        float r2 = dot(samplePoint.xz,samplePoint.xz)/(radius*radius);
+        float column = exp2(-9.*r2)*(1.-smoothstep(.52,1.,r2));
+        float fade = smoothstep(.0,.3,reach)*(1.-smoothstep(.53,.99,reach));
+        float scattering = strength*column*fade*inversesqrt(s2);
+        gl_FragColor = vec4(.21,.22,.23,scattering);
+      }`,
+  })
+  const beam = new THREE.Mesh(geometry,material)
+  beam.renderOrder=-4
+  const base = new THREE.Vector3(.68,.05,-.85)
+  const axis = new THREE.Vector3(2.3,4.6,-1.25).normalize()
+  beam.position.copy(base).addScaledVector(axis,height/2)
+  beam.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),axis)
+  return { beam, strength, dispose(){ geometry.dispose(); material.dispose() } }
 }

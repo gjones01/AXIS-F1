@@ -47,16 +47,22 @@ function asphaltTexture() {
   return texture
 }
 
-export function createRollingRoad(axles: THREE.Vector4, reflect: boolean) {
-  // The mirror sees only the vehicle. Mip filtering approximates the broad
-  // specular lobe of worn bitumen without a full-resolution second scene.
-  const mirror = reflect ? new THREE.WebGLRenderTarget(448, 224, {
+export function createRollingRoad(axles: THREE.Vector4, mirrorWidth: number) {
+  // A separate, vehicle-only camera also captures off-screen bodywork. Depth
+  // determines the width of the reflection lobe at each point on the floor.
+  const height = mirrorWidth / 2
+  const idleInterval = mirrorWidth >= 768 ? 28 : mirrorWidth >= 512 ? 44 : 66
+  const mirror = mirrorWidth ? new THREE.WebGLRenderTarget(mirrorWidth, height, {
     type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
+    depthTexture: new THREE.DepthTexture(mirrorWidth, height),
   }) : undefined
   const lens = new THREE.PerspectiveCamera()
   lens.layers.set(2)
   const mirrorProjection = new THREE.Matrix4()
   const reflection = { value: 0 }
+  const clipRange = new THREE.Vector2()
+  const reflectionMotion = new THREE.Vector2()
+  const floorHeight = -.002
   let lastCapture = -Infinity
   const asphalt = asphaltTexture()
   const visibility = new THREE.DataTexture(new Uint8Array([255]), 1, 1, THREE.RedFormat)
@@ -77,16 +83,20 @@ export function createRollingRoad(axles: THREE.Vector4, reflect: boolean) {
   const vehicleOffset = { value: 0 }
   const pulse = { value: -1 }
   const material = new THREE.MeshPhysicalMaterial({
-    color: 0x242427,
+    color: 0x161619,
     metalness: 0,
-    roughness: 0.86,
-    specularIntensity: 0.55,
+    roughness: .225,
+    specularIntensity: .65,
     transparent: true,
     depthWrite: false,
   })
   material.onBeforeCompile = (shader) => {
     if (mirror) {
-      shader.defines = { ...shader.defines, ROAD_MIRROR: 1 }
+      shader.defines = { ...shader.defines, ROAD_MIRROR: 1, POLISHED_GLOSS: mirrorWidth >= 640 ? 1 : 0 }
+      shader.uniforms.reflectionMotion = { value: reflectionMotion }
+      shader.uniforms.floorHeight = { value: floorHeight }
+      shader.uniforms.mirrorDepth = { value: mirror.depthTexture }
+      shader.uniforms.clipRange = { value: clipRange }
       shader.uniforms.roadMirror = { value: mirror.texture }
       shader.uniforms.mirrorProjection = { value: mirrorProjection }
       shader.uniforms.reflection = reflection
@@ -107,8 +117,9 @@ export function createRollingRoad(axles: THREE.Vector4, reflect: boolean) {
       `
       #ifdef ROAD_MIRROR
         uniform mat4 mirrorProjection;
-        uniform sampler2D roadMirror;
-        uniform float reflection;
+        uniform sampler2D roadMirror, mirrorDepth;
+        uniform vec2 clipRange, reflectionMotion;
+        uniform float reflection, floorHeight;
       #endif
       varying vec2 roadPosition;
       uniform sampler2D roadTexture, footprintMap;
@@ -135,7 +146,9 @@ export function createRollingRoad(axles: THREE.Vector4, reflect: boolean) {
       float marker = (1.0 - smoothstep(0.012, 0.028, abs(p.y + 1.53)))
         * (1.0 - smoothstep(0.20, 0.24, abs(mod(asphaltUv.x + 1.6, 3.2) - 1.6)));
       diffuseColor.rgb *= aggregate * (1.0 - 0.18 * lanes) + marker * (1.1 + 2.5 * grit.b);
-      float edge = 1.0 - smoothstep(0.45, 1.0, length(p / vec2(5.1, 2.55)));
+      // Keep the studio wash under both axles during lateral camera moves.
+      vec2 litArea = p - vec2(clamp(vehicleOffset, -3., 3.) * .5, 0.);
+      float edge = 1.0 - smoothstep(.62, 1.0, length(litArea / vec2(5.4, 3.12)));
       diffuseColor.a *= edge;
     `,
     )
@@ -143,7 +156,7 @@ export function createRollingRoad(axles: THREE.Vector4, reflect: boolean) {
       '#include <roughnessmap_fragment>',
       `
       #include <roughnessmap_fragment>
-      roughnessFactor = clamp(.78 + (binder-.5)*.24 + (grain-.5)*.17 - lanes*(.18+.08*streak), .44, .94);
+      roughnessFactor = clamp(roughnessFactor + (binder-.5)*.09 + (grain-.5)*.06 - lanes*.04, .18, .36);
     `,
     )
     shader.fragmentShader = shader.fragmentShader.replace(
@@ -154,7 +167,7 @@ export function createRollingRoad(axles: THREE.Vector4, reflect: boolean) {
       vec2 slope = vec2(texture2D(roadTexture,grainUv+vec2(1.0/256.0,0.0)).r,
                         texture2D(roadTexture,grainUv+vec2(0.0,1.0/256.0)).r)-grit.rr;
       slope = mix(slope, vec2((fines-.5)*.24, streak-fines), roadExposure * .82);
-      normal = normalize(normal - mat3(viewMatrix)*vec3(slope.x,0.0,slope.y)*.205);
+      normal = normalize(normal - mat3(viewMatrix)*vec3(slope.x,0.0,slope.y)*.027);
     `,
     )
     // Apply contact occlusion after physical lighting, so highlights cannot lift the tire patches.
@@ -180,21 +193,57 @@ export function createRollingRoad(axles: THREE.Vector4, reflect: boolean) {
       float width = roughnessFactor * max(t, 0.);
       vec2 falloff = panel / (vec2(1.92, .48) + width * .62);
       float reflectedBank = exp(-dot(falloff,falloff)*1.4) * smoothstep(.05,.5,ray.x);
-      outgoingLight += vec3(.93,.96,1.) * .079 * aggregate * reflectedBank * (1. - roughnessFactor);
+      // The low, horizontal studio strip returns a second, narrower glint.
+      vec2 strip = vec2(p.y,0.) + ray.zy*t - vec2(-.46,1.51);
+      vec2 stripFalloff = strip / (vec2(1.75,.09) + width*.44);
+      float reflectedStrip = exp(-dot(stripFalloff, stripFalloff)) * smoothstep(.35,.7,ray.x);
+      outgoingLight += vec3(.93,.96,1.) * (.056 * reflectedBank + .08 * reflectedStrip)
+        * (1.+(aggregate-1.)*.38) * (1. - roughnessFactor);
+      outgoingLight *= mix(.08, 1., openSky * openSky) * (1. - .5 * tireShade) * (1. - .43 * bodyShade);
       #ifdef ROAD_MIRROR
         if (reflection > 0.) {
-          vec4 projected = mirrorProjection * vec4(p.x, -.002, p.y, 1.);
+          vec4 projected = mirrorProjection * vec4(p.x, floorHeight, p.y, 1.);
           vec2 coords = .5 + .5 * projected.xy / projected.w;
           vec2 margin = min(coords, 1.-coords);
-          float fade = smoothstep(.0,.09,min(margin.x,margin.y));
+          float fade = smoothstep(.0,.02,min(margin.x,margin.y));
           float grazing = 1. - saturate(dot(normal,normalize(vViewPosition)));
-          float fresnel = .035 + .965 * pow(grazing, 5.);
-          vec3 bounce = textureLod(roadMirror, coords + slope * .048, .65 + 4.1*roughnessFactor).rgb;
-          outgoingLight += bounce * reflection * fade * fresnel * aggregate * (1.-.36*roughnessFactor);
+          // Schlick falloff of the polished coating, strongest at grazing angles.
+          float fresnel = .46 + .54 * pow(grazing, 5.);
+          // Invert perspective depth before subtracting the floor distance;
+          // the lobe stays tight against the tires and broadens towards the wing.
+          float depth = texture2D(mirrorDepth,coords).r;
+          float cameraZ = clipRange.x * clipRange.y / mix(clipRange.y,clipRange.x,depth);
+          float gap = clamp(cameraZ - projected.w, 0., 3.5);
+          vec2 mapSize = vec2(textureSize(roadMirror,0));
+          // Empty pixels outside a tyre have no hit distance. Blend toward
+          // their surroundings instead of jumping straight to the last mip.
+          gap = mix(gap,1.4,smoothstep(.997,1.,depth));
+          float spread = mapSize.x * roughnessFactor * roughnessFactor * (.011 + .022 * gap);
+          float lod = log2(1. + spread);
+          vec2 uvMirror = coords + slope * .0045;
+          // Tail the reflected exposure along the shutter's current screen
+          // velocity. The mirrored camera flips the vertical component.
+          // Slightly elongate the lobe along the reflected vertical axis.
+          // A stable tent kernel avoids temporal sparkle during slow drift.
+          vec4 bounce = textureLod(roadMirror, uvMirror, lod);
+          #if POLISHED_GLOSS
+            vec2 dy = vec2(0.,.85*spread/mapSize.y);
+            bounce = bounce*.5 + .25*(textureLod(roadMirror,uvMirror+dy,lod)
+              + textureLod(roadMirror,uvMirror-dy,lod));
+          #endif
+          if (dot(reflectionMotion,reflectionMotion) > 0.) {
+            bounce *= .32;
+            for (int i=1; i<=4; i++) {
+              float age = float(i)*.25;
+              bounce += textureLod(roadMirror,uvMirror + reflectionMotion*age,lod+.6) * (.245-.12*age);
+            }
+          }
+          bounce.rgb /= 1. + .26*bounce.rgb;
+          outgoingLight *= 1.-.87*bounce.a*fade*reflection;
+          outgoingLight += bounce.rgb * reflection * fade * fresnel * (1.+.18*(aggregate-1.));
         }
       #endif
-      outgoingLight *= mix(.04, 1., openSky * openSky) * (1. - .95 * contact)
-        * (1. - .5 * tireShade) * (1. - .43 * bodyShade);
+      outgoingLight *= 1.-.92*contact;
       // A pulse of grazing light travels across the aggregate once on entry.
       if (roadPulse >= 0.0 && roadPulse < 1.0) {
         float radius = 5.8 * (1.0 - pow(1.0 - roadPulse, 2.0));
@@ -206,23 +255,25 @@ export function createRollingRoad(axles: THREE.Vector4, reflect: boolean) {
     `,
     )
   }
-  const geometry = new THREE.PlaneGeometry(12, 6.6)
+  const geometry = new THREE.PlaneGeometry(14, 6.6)
   geometry.rotateX(-Math.PI / 2)
   const mesh = new THREE.Mesh(geometry, material)
   mesh.name = 'rolling-road'
-  mesh.position.y = -0.002
+  mesh.position.y = floorHeight
   mesh.renderOrder = -5
   return {
     mesh, contactReady,
-    reflectVehicle(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, weight: number, now: number, moving: boolean) {
+    reflectVehicle(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, weight: number, now: number, moving: boolean, shutter: THREE.Vector2) {
       reflection.value = weight
       if (!mirror || !weight) return
-      // Keep the previous view-projection with its texture. On the rough road
-      // the slow idle drift needs only a few captures, not a second car at 60 Hz.
-      if (!moving && now - lastCapture < 80) return
+      // Reuse each idle capture with its original projection. Launch, return
+      // and reveal always sample the current vehicle and lens.
+      if (!moving && now - lastCapture < idleInterval) return
       lastCapture = now
       // Reflect the camera basis and invert local Y a second time to retain
       // handedness. Mirror the off-axis lens shift too, including during shake.
+      reflectionMotion.set(shutter.x, -shutter.y)
+      clipRange.set(camera.near,camera.far)
       lens.position.copy(camera.position)
       lens.position.y = 2 * mesh.position.y - lens.position.y
       const q = camera.quaternion
@@ -232,9 +283,17 @@ export function createRollingRoad(axles: THREE.Vector4, reflect: boolean) {
       lens.projectionMatrixInverse.copy(lens.projectionMatrix).invert()
       lens.updateMatrixWorld()
       mirrorProjection.multiplyMatrices(lens.projectionMatrix, lens.matrixWorldInverse)
-      renderer.setRenderTarget(mirror)
-      renderer.render(scene, lens)
-      renderer.setRenderTarget(null)
+      const target = renderer.getRenderTarget()
+      const oldIntensity = scene.environmentIntensity
+      try {
+        renderer.setRenderTarget(mirror)
+        // Lift the indirect fill on the underside for this capture only.
+        scene.environmentIntensity = 1.6
+        renderer.render(scene, lens)
+      } finally {
+        scene.environmentIntensity = oldIntensity
+        renderer.setRenderTarget(target)
+      }
     },
     setVehicleOffset(x: number) { vehicleOffset.value = x },
     setPulse(progress: number) {
