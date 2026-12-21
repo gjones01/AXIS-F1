@@ -1,8 +1,15 @@
 import * as THREE from 'three'
+import { transfer } from './studio-transfer'
+import type { GraphicsLab } from './graphics-lab'
 
 // A quarter-size highlight buffer keeps the glow local to the vehicle's HDR softbox reflections.
-export function createStudioBloom(renderer: THREE.WebGLRenderer, silhouette: THREE.Texture, samples: number) {
-  const beauty = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples })
+export function createStudioBloom(renderer: THREE.WebGLRenderer, silhouette: THREE.Texture, samples: number, probes: number, focus: boolean) {
+  const depth = probes || focus ? new THREE.DepthTexture(1,1) : null
+  const beauty = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples, depthTexture: depth })
+  const lens = new THREE.Vector4()
+  const aperture = {value:0}, focusDistance={value:0}, transferGain={value:1}
+  const step = 2*Math.PI/Math.max(1,probes)
+  const rotateStep = [Math.cos(step),Math.sin(step),-Math.sin(step),Math.cos(step)]
   const highlights = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false })
   const glowStrength = { value: 0 }
   const shutter = new THREE.Vector2()
@@ -25,12 +32,20 @@ export function createStudioBloom(renderer: THREE.WebGLRenderer, silhouette: THR
         +bright(vec2(-1.,1.))+bright(vec2(1.,-1.))),1.);}`,
   })
   const composite = new THREE.ShaderMaterial({
-    uniforms: { glowStrength, source: { value: beauty.texture }, highlights: { value: highlights.texture }, silhouette: { value: silhouette }, shutter: { value: shutter },
+    defines: {PROBES: Math.max(probes,1)},
+    uniforms: { glowStrength, lens:{value:lens}, transferGain, aperture, focusDistance, sceneDepth:{value:depth}, rotateStep:{value:rotateStep}, source: { value: beauty.texture }, highlights: { value: highlights.texture }, silhouette: { value: silhouette }, shutter: { value: shutter },
       span: { value: span }, gradient: { value: gradient }, pixel: { value: pixel } },
     depthTest: false, depthWrite: false, vertexShader,
     fragmentShader: `varying vec2 uvScreen; uniform sampler2D source, highlights, silhouette; uniform vec2 pixel, shutter, gradient; uniform vec4 span; uniform float glowStrength;
+      ${depth?'uniform mat2 rotateStep;'+transfer:''}
       void main() {
         vec4 base=texture2D(source,uvScreen);
+        ${depth?`
+        float z=eyeDistance(uvScreen);
+        if(z<lens.y-.05){
+          ${probes?'if(transferGain>0.) base.rgb=gatherLight(base.rgb,z);':''}
+          ${focus?'if(aperture>0.) base.rgb=rackFocus(base.rgb,z);':''}
+        }`:''}
         if(dot(shutter,shutter)>0.) {
           vec4 exposure=vec4(0.);
           float coverage=0.;
@@ -96,20 +111,32 @@ export function createStudioBloom(renderer: THREE.WebGLRenderer, silhouette: THR
       highlights.setSize(Math.max(1,Math.ceil(width/4)), Math.max(1,Math.ceil(height/4)))
       pixel.set(1/width,1/height)
     },
-    render(scene: THREE.Scene, lens: THREE.Camera, velocity: THREE.Vector2, glow: boolean) {
+    render(scene: THREE.Scene, camera3D: THREE.PerspectiveCamera, velocity: THREE.Vector2, glow: boolean,
+           lab?:GraphicsLab, transferStrength=1, focusRadius=0, focalDistance=9.2) {
+      const e=camera3D.projectionMatrix.elements
+      lens.set(camera3D.near,camera3D.far,1/e[0],1/e[5])
+      aperture.value=focusRadius
+      focusDistance.value=focalDistance
+      transferGain.value=transferStrength
+      lab?.pass('body')
       renderer.setRenderTarget(beauty)
-      renderer.render(scene, lens)
+      renderer.render(scene, camera3D)
+      lab?.endPass('body')
       shutter.copy(velocity)
       gradient.clampLength(0, .9 * velocity.length())
       glowStrength.value = glow ? .021 : 0
       if (glow) {
+        lab?.pass('highlights')
         renderer.setRenderTarget(highlights)
         pass.material = extract
         renderer.render(pass, camera)
+        lab?.endPass('highlights')
       }
+      lab?.pass('resolve')
       renderer.setRenderTarget(null)
       pass.material = composite
       renderer.render(pass, camera)
+      lab?.endPass('resolve')
     },
     dispose() {
       beauty.dispose()

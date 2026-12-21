@@ -172,8 +172,9 @@ function Results({ data, sessionId, drivers }: { data: Comparison; sessionId:str
           alignment uncertainty.
         </p>
         <p>Replay uses the recorded lap times. The charts compare equal lap progress. The circuit shows separate qualifying runs, so the cars can overlap.</p>
-        <p>Track widths, kerbs and runoff are visual approximations based on the lap paths. Car sizes are exaggerated in overview.</p>
-        <p>Wingtip trails illustrate recorded DRS use. They don’t indicate actual condensation.</p>
+        <p>Spacetime samples each lap on its own clock. Positions, speed and throttle are interpolated between samples. The estimated time difference compares the laps at equal progress.</p>
+        <p>Track widths, kerbs, runoff, barriers and grid markings are visual approximations. Car sizes are exaggerated in overview.</p>
+        <p>Wingtip trails show recorded DRS use. Wheel spin, steering and brake glow are illustrative. Brake temperatures and condensation weren’t measured.</p>
         {!coverage.complete_lap && <p>Readings hold at the last available sample when telemetry ends early.</p>}
         {!data.estimated.series.reference.positions?.some(Boolean) && <p>Reference lap coordinates unavailable.</p>}
         {!data.estimated.series.compare.positions?.some(Boolean) && <p>Comparison lap coordinates unavailable.</p>}

@@ -17,7 +17,7 @@ export function studioRig() {
         void main(){
           vec2 edge=abs(2.*vUv-1.);
           float diffuser=1.-smoothstep(.72,1.,max(edge.x,edge.y));
-          float bank=mix(.06,1.,pow(1.-vUv.y,1.45));
+          float bank=mix(.038,1.,pow(1.-vUv.y,1.62));
           gl_FragColor=vec4(radiance*diffuser*bank,1.);
         }`,
     })
@@ -31,7 +31,7 @@ export function studioRig() {
   }
   // Broad bounce and edge lights in the PMREM. Negative space between the
   // banks is as important as the bright cards on dark lacquer.
-  softbox([-1.6, 4.9, -.8], 6.6, 3.7, [3.8, 3.9, 4.05], -.34)
+  softbox([-1.6, 4.9, -.8], 6.6, 3.7, [3.35, 3.43, 3.56], -.34)
   softbox([.45, 2.35, -4.3], 8.5, 1.34, [10.4,10.7,11.1], -.2)
   softbox([1.1, 1.75, 4.4], 7.6, .86, [6.7, 6.6, 6.45], .12)
   softbox([-4.9, 1.35, .2], 3.3, 1.1, [2.3, 2.36, 2.43], .19)
@@ -42,6 +42,10 @@ export function studioRig() {
   // Broad low reflectors pick out the diffuser, arches and tyre shoulders.
   softbox([1.7, .98, 3.6], 1.2, 2.95, [4.5,4.55,4.7], -.31)
   softbox([-.75, -.62, -2.45], 5.7, 1.2, [.91,.90,.90], .035)
+  // A narrow side light edges the slicks and a low white floor bounces
+  // some warm light back onto the lower suspension.
+  softbox([3.85, 1.15, -2.65], .72, 2.38, [4.45,4.5,4.57], -.21)
+  softbox([.15, -2.1, .5], 3.8, 2.1, [.21,.20,.18])
   return { rig, dispose() { panel.dispose(); emitters.forEach(material => material.dispose()) } }
 }
 

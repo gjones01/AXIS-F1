@@ -4,25 +4,17 @@ import { studioAsset } from './vehicle-source'
 import { startTypeMotion, type TypeVisit } from './type-motion'
 import { Layers3, ScanLine, Pause, Play } from 'lucide-react'
 
-export default function Hero({ enter, revealing, skipReveal, visit }: { visit:TypeVisit; enter: () => void; revealing: boolean; skipReveal: () => void }) {
+export default function Hero({ enter, revealing, skipReveal, visit, onIntro, introStart }: { onIntro: (time:number)=>void; introStart?:number; visit:TypeVisit; enter: () => void; revealing: boolean; skipReveal: () => void }) {
   const host = useRef<HTMLDivElement>(null)
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
-  const [deferred, setDeferred] = useState(false)
   const [paused, setPaused] = useState(false)
-  const [revealStart] = useState(() => (revealing ? performance.now() : undefined))
+  const [firstVisit] = useState(revealing)
   useEffect(() => {
     const hero=host.current?.closest('.hero')
-    if(revealing && hero && revealStart!==undefined)
-      return startTypeMotion(hero,'intro',revealStart,visit).finishFlight
-  },[revealing,revealStart,visit])
-
-  useEffect(() => {
-    if (!revealing || ready || failed || revealStart === undefined) return
-    // Cover a slow first GLB fetch with the same camera path while the decoder warms up.
-    const timer = window.setTimeout(() => setDeferred(true), Math.max(0, revealStart + 200 - performance.now()))
-    return () => window.clearTimeout(timer)
-  }, [revealing, ready, failed, revealStart])
+    if(revealing && hero && introStart!==undefined)
+      return startTypeMotion(hero,'intro',introStart+2010,visit).finishFlight
+  },[revealing,introStart,visit])
 
   useEffect(() => {
     const element = host.current
@@ -32,6 +24,7 @@ export default function Hero({ enter, revealing, skipReveal, visit }: { visit:Ty
     setReady(false)
     setFailed(false)
     const lost = () => {
+      window.dispatchEvent(new Event('studio-unavailable'))
       setFailed(true)
       setReady(false)
     }
@@ -45,20 +38,19 @@ export default function Hero({ enter, revealing, skipReveal, visit }: { visit:Ty
               setReady(true)
               setFailed(false)
             },
-            revealStart,
+            firstVisit ? onIntro : undefined,
             lost,
-            () => setDeferred(true),
           )
       })
       .catch(() => {
-        if (!cancelled) setFailed(true)
+        if (!cancelled) lost()
       })
     return () => {
       cancelled = true
       element.removeEventListener('webglcontextlost', lost, true)
       dispose?.()
     }
-  }, [revealStart])
+  }, [firstVisit, onIntro])
   return (
     <section className="hero">
       <div className="hero-atmosphere" aria-hidden="true" />
@@ -66,21 +58,14 @@ export default function Hero({ enter, revealing, skipReveal, visit }: { visit:Ty
       {revealing && (
         <div className="ignition" aria-hidden="true">
           <i />
-          <b />
           <span>AXIS F1</span>
         </div>
       )}
       <div className="stage" data-live={ready}>
-        {/* During descent the animated poster can lag the live lens as shaders warm up.
-            Switch on the first rendered frame so two different poses never crossfade. */}
         <img
           className="poster"
-          hidden={ready && revealing}
-          src={studioAsset(revealing && !failed ? (deferred ? (matchMedia('(pointer: coarse) and (max-width: 900px)').matches ? 'studio-descent-mobile.webp' : 'studio-descent.webp') : 'studio-overhead.webp') : 'sculpture.webp')}
-          onError={event => {
-            const image = event.currentTarget
-            if (new URL(image.src).pathname.includes('/studio-descent') || new URL(image.src).pathname.endsWith('/studio-overhead.webp')) image.src = '/sculpture.webp'
-          }}
+          hidden={revealing && !failed}
+          src={studioAsset('sculpture.webp')}
           fetchPriority="high"
           alt={ready ? '' : 'Black and pearl-white Formula car under a studio spotlight'}
         />

@@ -9,7 +9,7 @@ import visibilityUrl from './vehicle-ao.bin?url'
 import compactVisibilityUrl from './vehicle-compact-ao.bin?url'
 import { finishVehicle } from './vehicle-finishes'
 
-export async function loadVehicle(signal: AbortSignal, compact: boolean) {
+export async function loadVehicle(signal: AbortSignal, compact: boolean, lighting = true) {
   const visibility = fetch(compact ? compactVisibilityUrl : visibilityUrl, { signal })
     .then(async response => response.ok ? new Uint8Array(await response.arrayBuffer()) : undefined)
     .catch(() => undefined)
@@ -37,7 +37,7 @@ export async function loadVehicle(signal: AbortSignal, compact: boolean) {
       }
     })
     const sweep = new THREE.Vector2()
-    const textures = finishVehicle(group, compact, await visibility, sweep)
+    const textures = finishVehicle(group, compact, await visibility, sweep, lighting)
     return {
       group, sweep, materials: [...finishes], textures,
       advanceWheels(distance: number) {

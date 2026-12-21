@@ -76,6 +76,7 @@ export default function App() {
   const [revealing, setRevealing] = useState(
     () => getRoute() === 'overview' && !matchMedia('(prefers-reduced-motion: reduce)').matches,
   )
+  const [introStart, setIntroStart] = useState<number>()
   const [studioVisited, setStudioVisited] = useState(() => getRoute() === 'overview')
   const [flight, setFlight] = useState<{direction: 'launch' | 'return' | 'transfer'; start: number; source: string; scroll: number; sourceTop: number; captured: ContourGroup[]} | null>(null)
   const [revision, setRevision] = useState(0)
@@ -106,20 +107,26 @@ export default function App() {
     if (!revealing) return
     const finish = () => setRevealing(false)
     const motion = matchMedia('(prefers-reduced-motion: reduce)')
-    // Navigation and panel timing are independent of WebGL and the network.
-    const timer = window.setTimeout(finish, 2720)
+    // Don't hold navigation behind a slow fetch. Only start the shot when the
+    // sampled model and the GPU are both ready to present the first frame.
+    const due = (delay: number) => Math.max(0, (introStart ?? performance.now()) + delay - performance.now())
+    const timer = window.setTimeout(finish, introStart === undefined ? 4700 : due(4730))
+    const ignition = introStart === undefined ? 0 : window.setTimeout(() => {
+      if (!document.hidden) pass(false)
+    }, due(2650))
     motion.addEventListener('change', finish)
-    window.addEventListener('pointerdown', finish, { once: true })
     window.addEventListener('keydown', finish, { once: true })
     window.addEventListener('hashchange', finish, { once: true })
+    window.addEventListener('studio-unavailable', finish)
     return () => {
       window.clearTimeout(timer)
+      window.clearTimeout(ignition)
       motion.removeEventListener('change', finish)
-      window.removeEventListener('pointerdown', finish)
       window.removeEventListener('keydown', finish)
       window.removeEventListener('hashchange', finish)
+      window.removeEventListener('studio-unavailable', finish)
     }
-  }, [revealing])
+  }, [revealing, introStart, pass])
   useEffect(() => {
     // The router scrolls after commit. Keep Back from restoring Home's scroll
     // before the return transition measures the outgoing Sessions grid.
@@ -253,7 +260,7 @@ export default function App() {
   const state = sessions ? 'online' : result.error ? 'offline' : 'connecting'
   const layers = flight ? [flight.source, route] : [route]
   return (
-    <div data-flight={flight?.direction} data-scrolled={flight && flight.scroll > 0 || undefined} data-flight-start={flight?.start} className={revealing && route === 'overview' ? 'laboratory is-revealing' : 'laboratory'}>
+    <div data-assembling={revealing && introStart !== undefined || undefined} data-flight={flight?.direction} data-scrolled={flight && flight.scroll > 0 || undefined} data-flight-start={flight?.start} className={revealing && route === 'overview' ? 'laboratory is-revealing' : 'laboratory'}>
       <a
         className="skip"
         href="#main"
@@ -332,6 +339,8 @@ export default function App() {
             <Hero
               visit={typeVisit}
               revealing={revealing}
+              onIntro={setIntroStart}
+              introStart={introStart}
               skipReveal={() => setRevealing(false)}
               enter={() => {
                 window.location.hash = 'archive'

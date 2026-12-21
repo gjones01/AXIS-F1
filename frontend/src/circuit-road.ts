@@ -162,13 +162,26 @@ function section(m:Side, rib:number, monza:boolean, street:boolean) {
   ]
 }
 
-export function buildRoad(points:number[][], sessionId:string, map?:LapMap|null, invalidate=()=>{}) {
+// Edge offset, normalized height, local occlusion. Keep a narrow bevel
+// along the top edge to catch sunlight even at the follow camera angle.
+// At this scale wire mesh aliases badly. A rolled top cable and the
+// tapered uprights give a stable silhouette and cast physical shadows.
+const fenceProfile=[
+  [.135,0],[.135,1.34],[-.14,1.88],[-.055,1.88],[.225,1.36],[.225,0],
+]
+const railProfile=[[-.145,1.81],[-.145,1.89],[-.055,1.89],[-.055,1.81]]
+const wallProfile=[
+  [0,0,.44], [0,.07,.78], [.065,.25,.92], [.065,.94,1], [.1,1,1],
+  [.28,1,1], [.32,.95,.9], [.32,0,.58],
+]
+
+export function buildRoad(points:number[][], sessionId:string, map?:LapMap|null, invalidate=()=>{}, tier='high') {
   // Before a comparison the catalogue outline is in normalized diagram units.
   const metres=map?.metresPerUnit ?? 14
   const runs=paths(points,metres,map?.breaks)
   const monza=sessionId.includes('-italian-')
   const street=/azerbaijan|las-vegas|saudi-arabian/.test(sessionId)
-  const finish=roadFinish(sessionId,invalidate)
+  const finish=roadFinish(sessionId,invalidate,tier)
   const road=new THREE.Group()
   let hasCrossing=false
   // Batch adjacent cross sections into chunks so a close camera submits
@@ -179,6 +192,12 @@ export function buildRoad(points:number[][], sessionId:string, map?:LapMap|null,
     const loop=!map || (runs.length===1 && path.length>12 && path[0].distanceTo(path[path.length-1])<32)
     const {centre,normals,turn,at,count,step,widths,crossing}=roadSamples(path,loop)
     if(crossing && runs.length===1) hasCrossing=true
+    // A complete path that begins on the timing line can carry an
+    // illustrative staggered grid. Never draw one at a telemetry gap.
+    const grid=loop && map && map.telemetry[0].elapsed_s[0]<=.002 && !map.breaks.has(1) &&
+      map.telemetry.some(lap=>lap.positions?.[0])
+    const lapLength=count*step
+    if(grid) finish.lapLength.value=lapLength
     const sides=[-1,1].map(sign=>margins(turn,at,sign,monza,street))
     // Rubber is scenery. Spread the two laps' brake zones over nearby road
     // segments and keep the curvature fallback on discontinuous tracks.
@@ -236,7 +255,7 @@ export function buildRoad(points:number[][], sessionId:string, map?:LapMap|null,
       }
       for(const sign of [-1,1]) {
         const side=sides[Number(sign>0)], width=widths[Number(sign>0)]
-        let last=-1
+        let last=-1, wallLast=-1, railLast=-1
         for(let i=start;i<=end;i++){
           const j=at(i), next=at(i+1), a=side[j], b=side[next]
           // Recessed joints on ribbed blocks. All columns share the same
@@ -260,6 +279,41 @@ export function buildRoad(points:number[][], sessionId:string, map?:LapMap|null,
             }
             if(last>=0) join(last,offset,row.length,sign<0)
             last=offset
+            // Cast-in-place panels at street circuits and a pit wall along
+            // the start straight. The curb and wall use separate vertices
+            // so the upright face cannot bend the ground normals.
+            if(f===0 && (street || (grid && sign<0))){
+              const d=i*step
+              const station=d>lapLength*.5 ? d-lapLength : d
+              const ramp=street ? 1 : smoothstep(station,-196,-188)*(1-smoothstep(station,62,70))
+              if(ramp<=0 || stretch<.82){wallLast=railLast=-1; continue}
+              const x=half+lastColumn[0]*stretch-.36
+              const wall=pos.length/3
+              const top=ramp*1.16-.105
+              for(const [w,h,ao] of wallProfile){
+                vertex(p,normal,(x+w)*sign,lerp(-.105,top,h),d,0,0,h,-1,ao,w,sign*(edge+3))
+              }
+              if(wallLast>=0) join(wallLast,wall,wallProfile.length,sign<0)
+              wallLast=wall
+              if(tier==='high' || tier==='ultra'){
+                const rail=pos.length/3
+                for(const [w,h] of railProfile) {
+                  vertex(p,normal,(x+w)*sign,top+h*ramp,d,0,0,h,-2,1,w,sign*(edge+3))
+                }
+                if(railLast>=0) join(railLast,rail,railProfile.length,sign<0)
+                railLast=rail
+                if(i%2===0 && i!==end){
+                  const post=pos.length/3
+                  for(const a of [-.055,.055]) {
+                    const foot=v(p.x+normal.y*a,p.y-normal.x*a)
+                    for(const [w,h] of fenceProfile) {
+                      vertex(foot,normal,(x+w)*sign,top+h*ramp,d,0,0,h,-2,.8,w,sign*(edge+3))
+                    }
+                  }
+                  join(post,post+fenceProfile.length,fenceProfile.length,sign<0)
+                }
+              }
+            }
           }
         }
       }

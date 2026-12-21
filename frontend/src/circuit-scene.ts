@@ -1,7 +1,9 @@
 import * as THREE from 'three'
+import { spacetimeCamera } from './spacetime-camera'
+import { graphicsLab } from './graphics-lab'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { LapMap } from './lap-map'
-import { daylightProbe, turfBlades } from './circuit-daylight'
+import { cloudLight, daylightProbe, turfBlades } from './circuit-daylight'
 import { buildRoad } from './circuit-road'
 import { wingVortices } from './wing-vortices'
 import { flapOpening } from './drs'
@@ -45,14 +47,15 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
   const renderer=new THREE.WebGLRenderer({alpha:true,antialias:true,stencil:!!map,powerPreference:'low-power'})
   const el=renderer.domElement
   const gl=renderer.getContext() as WebGL2RenderingContext
-  const quality=studioQuality(gl,matchMedia('(pointer:coarse)').matches)
+  const quality=studioQuality(gl,matchMedia('(pointer:coarse)').matches,'circuit')
+  const {circuit,enabled}=quality
   const budget=frameBudget()
   renderer.toneMapping=THREE.ACESFilmicToneMapping
   renderer.toneMappingExposure=1.02
-  renderer.shadowMap.enabled=!quality.compact
+  renderer.shadowMap.enabled=circuit.shadow>0 && enabled('shadows')
   renderer.shadowMap.type=THREE.PCFSoftShadowMap
   renderer.shadowMap.autoUpdate=false
-  const track=buildRoad(points,sessionId,map,invalidate)
+  const track=buildRoad(points,sessionId,map,invalidate,quality.tier)
   const scene=new THREE.Scene()
   const camera=new THREE.OrthographicCamera(-1,1,1,-1,1,9000)
   const controls=new OrbitControls(camera,el)
@@ -64,12 +67,12 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
   camera.position.copy(origin).addScaledVector(direction,distance)
   controls.target.copy(origin)
   controls.update()
-  const probe=map && quality.half && !quality.software ? daylightProbe(renderer) : null
+  const probe=map && quality.half && quality.tier!=='low' && enabled('probe') ? daylightProbe(renderer,quality.tier) : null
   if(probe) {
     scene.environment=probe.texture
     scene.environmentIntensity=.71
   }
-  const vegetation=map && track.turf && !quality.compact ? turfBlades() : null
+  const vegetation=map && track.turf && circuit.grass && enabled('grass') ? turfBlades(quality.tier) : null
   if(vegetation) {
     // The apron slopes down nearly to the grass roots. Mask the visible
     // pavement to keep individual tips out of gutters and recessed kerbs.
@@ -83,9 +86,11 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
   }
   const sun=new THREE.DirectionalLight(0xffeed0,3.08)
   const sky=new THREE.HemisphereLight(0xddeaff,0x8d8170,probe ? .87 : 1.98)
-  sun.position.set(-16,19,-10)
+  const sunOffset=sun.position.set(-16,19,-10).clone()
+  const across=new THREE.Vector3(0,1,0).cross(sunOffset).normalize()
+  const rise=new THREE.Vector3().crossVectors(sunOffset,across).normalize()
   sun.castShadow=renderer.shadowMap.enabled
-  const shadowSize=quality.tier==='ultra' ? 1024 : 512
+  const shadowSize=renderer.shadowMap.enabled ? circuit.shadow : 0
   sun.shadow.mapSize.set(shadowSize,shadowSize)
   Object.assign(sun.shadow.camera,{left:-23,right:23,top:23,bottom:-23,near:1,far:68})
   sun.shadow.camera.updateProjectionMatrix()
@@ -95,11 +100,11 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
   track.ground.receiveShadow=true
   scene.add(sky,sun,sun.target,track.road,track.plan,track.ground)
 
-  const fleet=map ? createMiniatures() : null
+  const fleet=map ? createMiniatures(map.telemetry,quality.compact) : null
   const cars=fleet?.cars ?? []
   const effects=cars.map((_,i)=>{
     const events=map!.telemetry[i].drs_events ?? []
-    const wake=events.some(e=>e[1]===1) ? wingVortices(map!,i,quality.compact) : null
+    const wake=enabled('vapor') && events.some(e=>e[1]===1) ? wingVortices(map!,i,quality.compact) : null
     if(wake) scene.add(wake.mesh)
     const times=map!.telemetry[i].elapsed_s
     const end=Math.min(drivers[i].duration,times[times.length-1])
@@ -110,6 +115,7 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
     car.group.visible=false
     scene.add(car.group)
   })
+  const clouds=map && !quality.compact && enabled('clouds') ? cloudLight(scene,distance) : null
   // These are independent laps. The selected body gets its own depth range
   // when the cars coincide, without displacing either vehicle in world space.
   let selected=0
@@ -142,8 +148,14 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
   let changing=false, startTime=-1, clockRunning=false
   const from=new THREE.Vector3(),startDirection=new THREE.Vector3()
   const aim=origin.clone(),goal=origin.clone()
+  const reconstruction=spacetimeCamera(scene,camera,controls,el,drivers,quality.tier,origin,overhead,distance,invalidate)
+  const hasPose=cars.map(()=>false)
   const anchors=cars.map(()=>new THREE.Vector3())
   let startSpan=1
+  const antialias=import.meta.env.DEV && gl.getContextAttributes()?.antialias
+  const lab=import.meta.env.DEV ? graphicsLab('circuit',renderer,scene,quality.tier,()=>
+    el.width*el.height*(8*(antialias ? 4 : 1)+4) + shadowSize**2*4 +
+    (track.turf?2:1)*(quality.tier==='low'?1024:1280)*1024*4*4/3 + (probe ? probe.width*probe.height*8 : 0)) : undefined
   function invalidate() {
     if(!frame && !disposed && visible && !document.hidden) frame=requestAnimationFrame(draw)
   }
@@ -155,19 +167,20 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
     camera.updateProjectionMatrix()
   }
   function resolution() {
-    const density=quality.compact ? (quality.software ? 1 : 1.6) : 2
-    renderer.setDrawingBufferSize(width,height,Math.min(density,Math.sqrt(480000/(width*height)))*budget.scale)
+    const density=quality.software ? 1 : circuit.density
+    renderer.setDrawingBufferSize(width,height,Math.min(density,Math.sqrt(circuit.pixels/(width*height)))*budget.scale)
     el.style.width='100%'
     el.style.height='100%'
   }
   function resize() {
     if (!host.clientWidth || !host.clientHeight) return
+    reconstruction.resize(height,host.clientHeight)
     width=host.clientWidth
     height=host.clientHeight
     resolution()
     // Fit the projected bounds, including room for the two timing labels.
     full=Math.max(200,w*height/width,h)*1.22
-    if(!changing) span=mode==='overview' ? full : closeSpan()
+    if(!changing && !reconstruction.state) span=mode==='overview' ? full : closeSpan()
     frameView()
     invalidate()
   }
@@ -201,15 +214,28 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
   function draw(now:number) {
     frame=0
     if(!visible || disposed || document.hidden) return
+    lab?.begin()
     const following=mode!=='overview'
     const subject=cars[selected]?.group
     if(!following) goal.copy(origin)
-    else if(subject?.visible) {
+    else if(subject && hasPose[selected]) {
       goal.copy(subject.position)
       goal.y+=.9
     }
     const targetSpan=following ? closeSpan() : full
-    if(changing) {
+    const shot=reconstruction.tick(now,full,width/height,motion.matches,goal,following?broadcast:overhead,targetSpan)
+    if(shot) {
+      changing=false
+      startTime=-1
+      span=shot.span
+      aim.copy(controls.target)
+      direction.subVectors(camera.position,aim).normalize()
+      frameView()
+      if(shot.done) {
+        controls.enabled=!following
+        if(!following) controls.update()
+      }
+    } else if(changing) {
       if(startTime<0) startTime=now
       const t=motion.matches ? 1 : smoothstep(now-startTime,0,650)
       // Interpolate the framing logarithmically. Pan first on the way down,
@@ -227,7 +253,7 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
       // A frame-dependent chase offset would kick on slow frames and at 4×.
       aim.copy(goal)
     }
-    if(following || changing || !controls.enabled || startTime>=0) {
+    if(!shot && (following || changing || !controls.enabled || startTime>=0)) {
       controls.target.copy(aim)
       camera.position.copy(aim).addScaledVector(direction,distance)
       camera.lookAt(aim)
@@ -238,33 +264,58 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
       }
     }
 
+    const phase=shot?.phase ?? 0
+    renderer.toneMappingExposure=1.02*(1-.61*phase)
+    track.plan.material.color.setScalar(1-.76*phase)
     const detail=span<height*2.8
     track.plan.visible=!detail
     track.road.visible=detail
-    if(detail) track.selectDeck(span<220 ? progress[selected] : -1)
+    const lens=reconstruction.state?.lens
+    const deck=lens && map ? lens.index/(map.sampleCount-1) : reconstruction.state ? -1 : progress[selected]
+    if(detail) track.selectDeck(span<220 ? deck : -1)
     track.detail.value=1-smoothstep(span,45,320)
     const size=Math.max(1,span/height*3.55)
-    for(const car of cars) {
-      car.group.scale.setScalar(size)
+    for(let i=0;i<cars.length;i++) {
+      const car=cars[i]
+      car.group.visible=hasPose[i] && phase<.38
+      car.group.scale.setScalar(size*(1-smoothstep(phase,.15,.38)))
       car.setOverview(!detail)
     }
     vegetation?.update(aim,span,motion.matches ? 0 : effects[0]?.time ?? 0,budget.scale)
     camera.updateMatrixWorld()
+    reconstruction.update(height)
     for(let i=0;i<effects.length;i++){
       const {wake,time,index,events}=effects[i]
       if(!wake) continue
       if(!cars[i].group.visible || time>effects[i].end || span>48) wake.mesh.visible=false
       else wake.update(time,index,events,camera,1-smoothstep(span,22,48))
     }
+    if(clouds) clouds.value=1-smoothstep(span,35,90)
     sun.shadow.intensity=.88*(1-smoothstep(span,38,65))
     if(span<65 && renderer.shadowMap.enabled){
       sun.target.position.copy(aim)
-      sun.position.set(-16,19,-10).add(aim)
+      // Lock the shadow grid to world texels as the camera follows a lap.
+      // Only quantize the light. The camera and car keep their exact poses.
+      const texel=46/shadowSize
+      for(const axis of [across,rise]) {
+        const offset=aim.dot(axis)
+        sun.target.position.addScaledVector(axis,Math.round(offset/texel)*texel-offset)
+      }
+      sun.position.copy(sunOffset).add(sun.target.position)
       renderer.shadowMap.needsUpdate=true
     }
+    lab?.pass('draw')
     renderer.render(scene,camera)
-    placeLabels()
+    lab?.endPass('draw')
+    if(phase>.13) labels.forEach(label=>label.hidden=true)
+    else placeLabels()
+    lab?.end(budget.scale,[
+      reconstruction.state ? reconstruction.state.ghosts.length+' moments' : '',
+      detail?'road':'plan',probe?'HDR sky':'hemisphere',sun.shadow.intensity && shadowSize?'PCF soft shadows':'',
+      clouds?.value?'cloud cover':'',vegetation?.mesh.visible?'instanced turf':'',effects.some(e=>e.wake?.mesh.visible)?'vortices':''
+    ].filter(Boolean).join(' · '))
     if(changing && !clockRunning) invalidate()
+    shot?.callback?.()
   }
   // The telemetry frame already renders both poses and the camera. Avoid
   // scheduling a second camera-only pass ahead of the next replay tick.
@@ -288,11 +339,11 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
       const opening=effect.time>effect.end ? 0 : flapOpening(effect.events,effect.time,motion.matches)
       car.flap.rotation.z=lerp(-.61,-.04,opening)
       const pose=map.playback[i](effect.index)
-      car.group.visible=!!pose
+      hasPose[i]=car.group.visible=!!pose
       if(!pose) continue
       car.group.position.set((pose.x-90)*map.metresPerUnit,0,(pose.z-55)*map.metresPerUnit)
       car.group.rotation.y=pose.yaw
-      car.pose(pose.distance,pose.steer)
+      car.pose(pose.distance,pose.steer,effect.time)
     }
     if (running && visible && !document.hidden) {
       cancelAnimationFrame(frame)
@@ -304,6 +355,29 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
       lastPlayback=0
       invalidate()
     }
+  }
+  function setSpacetime(...args:Parameters<typeof reconstruction.set>) {
+    const value=args[0]
+    reconstruction.set(...args)
+    el.setAttribute('aria-label',value ? 'Spacetime. Drag to orbit, scroll or pinch to zoom. Select a car to inspect it.' :
+      mode==='overview' ? 'Circuit overview. Drag or use arrow keys to rotate.' : 'Following '+drivers[selected]?.code)
+    if(!value) completeOffscreen()
+    invalidate()
+  }
+  // Never block a requested seek on an animation frame in a hidden tab.
+  function completeOffscreen() {
+    if(!reconstruction.exiting || (visible && !document.hidden)) return
+    const done=reconstruction.restore()
+    changing=true
+    startTime=performance.now()-1000
+    startSpan=span
+    from.copy(controls.target)
+    startDirection.copy(direction)
+    done?.()
+  }
+  function visibilityChanged() {
+    completeOffscreen()
+    invalidate()
   }
   function setMode(next:CameraMode) {
     if(next===mode) return
@@ -333,13 +407,16 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
   el.addEventListener('keydown',key)
   const observer=new ResizeObserver(resize)
   observer.observe(host)
-  const viewport=new IntersectionObserver(([entry])=>{
-    visible=entry.isIntersecting
+  // A layout shift followed by scrollIntoView can queue both exit and
+  // entry in a single delivery. Only the most recent state is current.
+  const viewport=new IntersectionObserver(entries=>{
+    visible=entries[entries.length-1].isIntersecting
+    completeOffscreen()
     lastPlayback=0
     invalidate()
   })
   viewport.observe(host)
-  document.addEventListener('visibilitychange',invalidate)
+  document.addEventListener('visibilitychange',visibilityChanged)
   resize()
   for(const car of cars) car.group.visible=true
   renderer.compile(scene,camera)
@@ -349,10 +426,12 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
     cancelAnimationFrame(frame)
     observer.disconnect()
     viewport.disconnect()
-    document.removeEventListener('visibilitychange',invalidate)
+    document.removeEventListener('visibilitychange',visibilityChanged)
     el.removeEventListener('keydown',key)
+    reconstruction.dispose()
     controls.dispose()
     labels.forEach(label=>label.remove())
+    lab?.dispose()
     track.dispose()
     for(const effect of effects) effect.wake?.dispose()
     fleet?.dispose()
@@ -363,5 +442,5 @@ export function drawCircuit(host:HTMLElement, points:number[][], map?:LapMap|nul
     renderer.forceContextLoss()
     el.remove()
   }
-  return {dispose,setSamples,setMode,setPlaying}
+  return {dispose,setSamples,setMode,setPlaying,setSpacetime,resetSpacetime:reconstruction.reset}
 }

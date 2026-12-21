@@ -154,7 +154,19 @@ export function useStudioSound() {
     try { muted = localStorage.getItem('delta.muted') === 'true' } catch { /* Use the low default. */ }
     active.current = !muted
     setEnabled(!muted)
+    // A first interaction during assembly can unlock the existing ignition cue.
+    // Never start an unsolicited sound after the camera has already settled.
+    const unlock = () => {
+      if (!active.current || !level.current || !document.querySelector('.is-revealing')) return
+      try {
+        const bus = mixer.current ??= createMixer()
+        bus.master.gain.setTargetAtTime(level.current, bus.context.currentTime, .035)
+        if (bus.context.state === 'suspended') void bus.context.resume().catch(() => {})
+      } catch { /* Web Audio is optional. */ }
+    }
+    window.addEventListener('pointerdown', unlock, {once:true})
     return () => {
+      window.removeEventListener('pointerdown', unlock)
       stopPass.current?.()
       generation.current++
       active.current = false

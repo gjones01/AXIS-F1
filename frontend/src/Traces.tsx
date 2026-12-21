@@ -8,6 +8,8 @@ import { markerIndex, motionIndex, useLapMap } from './lap-map'
 import CircuitView, { type MarkerFrame } from './CircuitView'
 import { circuits } from './Archive'
 import { bindChartGestures, nearest, type ChartControls, type Domain } from './chart-gestures'
+import { SpacetimeControls, useReconstruction } from './SpacetimeControls'
+import { interpolateAt, type DriverIndex, type Moment } from './spacetime'
 
 const refColor = '#72bdff'
 const cmpColor = '#ffb67c'
@@ -24,11 +26,13 @@ function Trace({
   data,
   channel,
   index,
+  station = index,
   controls,
 }: {
   data: Comparison
   channel: Channel
   index: number
+  station?: number
   controls: ChartControls
 }) {
   const host = useRef<HTMLDivElement>(null)
@@ -36,9 +40,10 @@ function Trace({
   const controlRef = useRef(controls)
   controlRef.current = controls
   const cursor = useRef<HTMLElement | null>(null)
-  const current = useRef(index)
-  current.current = index
   const { estimated, meta } = data
+  const percent = (interpolateAt(estimated.axis.progress, station) ?? estimated.axis.progress[index])*100
+  const current = useRef(percent)
+  current.current = percent
   const isDelta = channel.key === 'delta_s'
   const missing = useMemo(() => Array<null>(estimated.axis.progress.length).fill(null), [estimated.axis])
   const a = isDelta ? estimated.delta_s : estimated.series.reference[channel.key] ?? missing
@@ -136,7 +141,7 @@ function Trace({
     const unbind=bindChartGestures(chart.over,()=>controlRef.current)
     const observer = new ResizeObserver(() => {
       chart.setSize({ width: Math.max(1, el.clientWidth), height: 132 })
-      marker.style.left=chart.valToPos(x[current.current],'x')+'px'
+      marker.style.left=chart.valToPos(current.current,'x')+'px'
     })
     observer.observe(el)
     return () => {
@@ -153,11 +158,16 @@ function Trace({
   }, [controls.domain])
   useLayoutEffect(() => {
     if (plot.current && cursor.current)
-      cursor.current.style.left=plot.current.valToPos(estimated.axis.progress[index]*100,'x')+'px'
-  }, [index, estimated, controls.domain])
+      cursor.current.style.left=plot.current.valToPos(percent,'x')+'px'
+  }, [percent, controls.domain])
   const readoutLabel = (role: 'reference' | 'compare') =>
     meta[role].driver_code +
     (meta.reference.driver_code === meta.compare.driver_code ? ' L' + meta[role].lap_number : '')
+  function readout(values: (number | null)[]) {
+    if (station === index) return values[index] ?? '—'
+    if (channel.key === 'brake' || channel.key === 'gear') return values[Math.floor(station)] ?? '—'
+    return interpolateAt(values, station)?.toFixed(channel.key === 'speed_kmh' ? 1 : 0) ?? '—'
+  }
   return (
     <section className="trace">
       <div className="trace-head">
@@ -166,21 +176,21 @@ function Trace({
         </h3>
         <div className="trace-values">
           {isDelta ? (
-            <span>Δ {signed(estimated.delta_s[index])} s</span>
+            <span>Δ {signed(interpolateAt(estimated.delta_s, station) ?? estimated.delta_s[index])} s</span>
           ) : (
             <>
               <span className="ref">
-                {readoutLabel('reference')} {a[index] ?? '—'}
+                {readoutLabel('reference')} {readout(a)}
               </span>
               <span className="cmp">
-                {readoutLabel('compare')} {b![index] ?? '—'}
+                {readoutLabel('compare')} {readout(b!)}
               </span>
             </>
           )}
         </div>
       </div>
       <div className="plot" ref={host} role="slider" tabIndex={0} aria-valuemin={controls.domain[0]} aria-valuemax={controls.domain[1]}
-        aria-valuenow={estimated.axis.progress[index]*100} onKeyDown={e=>{
+        aria-valuenow={percent} onKeyDown={e=>{
           const step=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0
           if (!step) return
           e.preventDefault()
@@ -227,7 +237,38 @@ export default function Traces({ data, sessionId, drivers }: { data: Comparison;
   const begin=first===0 ? 0 : times[first]
   const refEnd=last===progress.length-1 && full[1]>=99.999 ? durations.reference : times[last]
   const end=simultaneous && whole ? Math.max(refEnd,durations.compare) : refEnd
+  const space=useReconstruction(map,data,first,last)
+  const previousRange=useRef<Domain>(domain)
+  const autoPlay=useRef(false)
+  function open(driver:DriverIndex) {
+    autoPlay.current=false
+    setPlaying(false)
+    previousRange.current=domain
+    space.open(driver,clock.current ?? times[index],simultaneous)
+  }
+  function close() {
+    // A preview never mutates the paused replay or its chart range.
+    setDomain(previousRange.current)
+    space.close()
+  }
+  function seek(m:Moment, play:boolean) {
+    const t=simultaneous ? m.time : interpolateAt(times,m.index)
+    if(t==null) return
+    // At equal time the other lap can be outside this sector. Restore the
+    // full range in that case, rather than clamping to a different moment.
+    const outside=t<begin || t>=end
+    if(outside) setDomain(full)
+    showFrame(t,outside ? 0 : first,outside ? times.length-1 : last,outside ? durations.reference : refEnd)
+    autoPlay.current=play
+    space.returning.current={driver:m.driver,onReturned(){
+      if(autoPlay.current) setPlaying(true)
+      autoPlay.current=false
+    }}
+    space.close()
+  }
   function manual() {
+    autoPlay.current=false
+    if(space.value) return
     setPlaying(false)
     setLiveCompareIndex(null)
     clock.current=null
@@ -239,6 +280,10 @@ export default function Traces({ data, sessionId, drivers }: { data: Comparison;
     const left=Math.max(full[0],Math.min(full[1]-width,range[0]))
     const right=left+width
     setDomain([left,right])
+    if(space.value) {
+      space.reset()
+      return
+    }
     setIndex(i=>{
       if(progress[i]*100<left) return progress.findIndex(v=>v*100>=left-.000001)
       if(progress[i]*100>right) {
@@ -249,19 +294,21 @@ export default function Traces({ data, sessionId, drivers }: { data: Comparison;
     })
   }
   const controls:ChartControls={domain,full,pan,zoom,pause:manual,
-    scrub:p=>{manual();setIndex(Math.max(first,Math.min(last,nearest(progress,p/100))))}}
+    scrub:p=>{
+      const i=Math.max(first,Math.min(last,nearest(progress,p/100)))
+      if(space.value) space.scrub(i)
+      else { manual();setIndex(i) }
+    }}
   function togglePlayback() {
+    autoPlay.current=false
     if (!playing && (clock.current===null || clock.current>=end)) {
       clock.current=index===first || index>=last ? begin : times[index]
     }
     setPlaying(!playing)
   }
-  useEffect(()=>{
-    if(!playing) return
-    const origin=performance.now(), start=clock.current ?? begin
-    let frame=0
-    function tick(now:number) {
-      const t=Math.min(end,start+(now-origin)*speed/1000)
+  // Seeking from a ghost and an ordinary animation frame use exactly
+  // the same per-driver clocks, interpolated poses and finish conditions.
+  function showFrame(t:number,first:number,last:number,refEnd:number) {
       clock.current=t
       const refMarker=t>=refEnd ? last : markerIndex(times,t,first,last)
       const cmpMarker=simultaneous
@@ -281,6 +328,14 @@ export default function Traces({ data, sessionId, drivers }: { data: Comparison;
         setLiveCompareIndex(t>=durations.compare ? compareTimes.length-1 :
           Math.min(compareTimes.length-2,nearest(compareTimes,t)))
       }
+  }
+  useEffect(()=>{
+    if(!playing) return
+    const origin=performance.now(), start=clock.current ?? begin
+    let frame=0
+    function tick(now:number) {
+      const t=Math.min(end,start+(now-origin)*speed/1000)
+      showFrame(t,first,last,refEnd)
       if(t>=end) setPlaying(false)
       else frame=requestAnimationFrame(tick)
     }
@@ -291,6 +346,7 @@ export default function Traces({ data, sessionId, drivers }: { data: Comparison;
   axis.sector_boundaries.forEach((b,i)=>ranges.push({label:'S'+b.sector,
     range:[Math.max(full[0],i?axis.sector_boundaries[i-1].progress*100:0),Math.min(full[1],b.progress*100)]}))
   const pct=progress[index]*100
+  const station=space.moment?.index ?? Math.max(first,Math.min(index,last))
   return <section className="traces">
     <h2>Telemetry by lap progress<span className="heading-dot">.</span></h2>
     <p className="quality-line">{data.meta.grid_points} samples · Shared coverage {(data.coverage.compared_progress.start*100).toFixed(1)}–{(data.coverage.compared_progress.end*100).toFixed(1)}% · Alignment uncertainty {data.uncertainty.stated_seconds.toFixed(3)} s</p>
@@ -300,7 +356,10 @@ export default function Traces({ data, sessionId, drivers }: { data: Comparison;
         const box=e.currentTarget.getBoundingClientRect()
         e.currentTarget.style.setProperty('--inspection-angle',((e.clientX-box.left)/box.width*6-3).toFixed(2)+'deg')
       }} onPointerLeave={e=>e.currentTarget.style.removeProperty('--inspection-angle')}>
-        {circuits[sessionId] && <CircuitView circuit={circuits[sessionId]} sessionId={sessionId} map={map} drivers={entries} playing={playing} simultaneous={simultaneous} markerFrame={markerFrame} index={index} comparisonIndex={simultaneous ? motionIndex(compareTimes,compareIndex) : index}/>}
+        {circuits[sessionId] && <CircuitView circuit={circuits[sessionId]} sessionId={sessionId} map={map} drivers={entries}
+          reconstruction={{...space,open,close}} playing={playing} simultaneous={simultaneous} markerFrame={markerFrame}
+          index={index} comparisonIndex={simultaneous ? motionIndex(compareTimes,compareIndex) : index}/>}
+        {space.value ? <SpacetimeControls tools={space} data={data} seek={seek} simultaneous={simultaneous}/> : <>
         {map && <p className="quality-line">{simultaneous ? 'Circuit markers share elapsed lap time.' : 'Circuit markers show aligned lap distance.'}</p>}
         <div className="lap-position"><span>Reference lap progress · S{sector}</span><strong>{pct.toFixed(1)}<small>%</small></strong></div>
         <div className="lap-ruler" aria-hidden="true">
@@ -314,13 +373,14 @@ export default function Traces({ data, sessionId, drivers }: { data: Comparison;
         <div className="lap-metrics"><span>{axis.distance_m[index].toFixed(0)} m</span><span>Est. Δ {signed(delta_s[index])} s</span></div>
         <div className="lap-speeds">{(['reference','compare'] as const).map(role=><span className={role==='reference'?'ref':'cmp'} key={role}>{data.meta[role].driver_code} · L{data.meta[role].lap_number}<strong>{series[role].speed_kmh[role==='compare' ? Math.round(compareIndex) : index]} <small>km/h</small></strong></span>)}</div>
         <div className="replay-controls"><button className="ghost mini" onClick={togglePlayback}>{playing?<Pause size={13}/>:<Play size={13}/>} {playing?'Pause':'Play'}</button>
-          <button className="ghost mini" aria-label="Restart replay" onClick={()=>{setPlaying(false);clock.current=begin;markerFrame.current?.();setIndex(first);setLiveCompareIndex(null)}}><RotateCcw size={13}/></button>
+          <button className="ghost mini" aria-label="Restart replay" onClick={()=>{autoPlay.current=false;setPlaying(false);clock.current=begin;markerFrame.current?.();setIndex(first);setLiveCompareIndex(null)}}><RotateCcw size={13}/></button>
           <select aria-label="Playback speed" value={speed} onChange={e=>setSpeed(Number(e.target.value))}>{[.5,1,2,4].map(n=><option key={n} value={n}>{n}×</option>)}</select></div>
+        </>}
       </aside>
-      <div className="trace-stack">
+      <div className="trace-stack" onPointerLeave={space.value ? () => space.hover(null) : undefined}>
         <div className="chart-tools" aria-label="Chart range">{ranges.map(({label,range})=><button key={label} disabled={range[1]<=range[0]} aria-pressed={Math.abs(domain[0]-range[0])<.001 && Math.abs(domain[1]-range[1])<.001} onClick={()=>zoom(range)}>{label}</button>)}<button aria-pressed={pan} onClick={()=>{setPlaying(false);setPan(!pan)}}>Pan</button></div>
         <p className="plot-note">Hover or touch to inspect. Scroll or pinch to zoom. Drag to select a range, or turn on Pan to move it.</p>
-        {channels.map(channel=><Trace key={channel.key} data={data} channel={channel} index={index} controls={controls}/>)}
+        {channels.map(channel=><Trace key={channel.key} data={data} channel={channel} index={Math.round(station)} station={station} controls={controls}/>)}
       </div>
     </div>
   </section>

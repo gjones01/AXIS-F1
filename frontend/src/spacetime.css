@@ -1,0 +1,52 @@
+.lap-inspector { container-type: inline-size }
+.lap-inspector .circuit-modes button { display:inline-flex; align-items:center; justify-content:center; gap:4px }
+.lap-inspector .spacetime-open { border-color:#576372; color:#e5eef6; margin-right:4px; background:linear-gradient(150deg,#2c333d,#14171c) }
+.lap-inspector .spacetime-open:hover { border-color:#aec7db }
+.lap-inspector .inspecting-time .circuit-stage { height:clamp(200px,22vw,320px) }
+.spacetime-tools { font:11px/1.45 var(--mono); color:#bdc6d0; font-variant-numeric:tabular-nums }
+.spacetime-row,.spacetime-group,.spacetime-clock,.spacetime-legend { display:flex; align-items:center; gap:6px }
+.spacetime-row { justify-content:space-between; flex-wrap:wrap }
+.spacetime-group { gap:2px; flex:1 }
+.spacetime-tools button,.spacetime-tools select {
+  min-height:29px; font:inherit; color:inherit; padding:4px 7px; border:1px solid #363c43;
+  border-radius:3px; background:#14161a
+}
+.spacetime-tools select { max-width:100%; cursor:pointer }
+.spacetime-tools button { display:inline-flex; align-items:center; gap:6px; justify-content:center; white-space:nowrap }
+.spacetime-tools button:not(:disabled):hover { border-color:#8290a2 }
+.spacetime-tools button[aria-pressed=true] { border-color:currentColor; background:#20262d }
+.spacetime-tools button.ref { color:#82c3ff }
+.spacetime-tools button.cmp { color:#ffb47c }
+.spacetime-tools .spacetime-group button,.spacetime-actions button { flex:1 }
+.spacetime-legend { min-height:36px; color:#a7b3c0; font-size:10px; flex-wrap:wrap }
+.spacetime-legend i { width:8px; height:4px; background:#737d87; border-radius:1px }
+.spacetime-legend i.brake { background:#ff7566 }
+.spacetime-legend i.drs { background:#67f0a9 }
+.spacetime-legend i.unknown { background:#424344 }
+.spacetime-legend .speed-scale,.spacetime-legend .delta-scale { flex:1; min-width:20px; background:linear-gradient(90deg,#739fdf,#83f6e1,#ffda77) }
+.spacetime-legend .delta-scale { background:linear-gradient(90deg,#65b8ff,#ededec,#ffaa5b) }
+.spacetime-clock { justify-content:space-between; border-top:1px solid var(--line); margin-top:13px; padding-top:9px }
+.spacetime-clock strong { font:500 23px var(--display); font-variant-numeric:tabular-nums; color:white }
+.spacetime-tools input[type=range] { accent-color:#bbcddd; cursor:pointer; width:100%; height:20px; margin:3px 0; padding:0 }
+.spacetime-values { margin:5px 0 8px; display:grid; grid-template-columns:1.25fr 1fr 1fr; gap:8px 4px }
+.spacetime-values dt,.spacetime-note { color:#9faab5; font-size:10px }
+.spacetime-values dd { margin:1px 0 0; color:#e7edf3 }
+.spacetime-actions { margin-top:11px }
+.spacetime-actions button:last-child { flex:2; color:#f3f7fa; border-color:#647484; background:linear-gradient(130deg,#2c3640,#1b2026) }
+.spacetime-actions+.spacetime-note { margin-top:6px }
+@container (max-width:330px) {
+  .lap-inspector .circuit-head:has(.spacetime-open) .technical { display:none }
+  .lap-inspector .circuit-head:has(.spacetime-open) .circuit-modes { width:100% }
+  .lap-inspector .spacetime-open { margin-right:auto }
+  .spacetime-tools { font-size:10px }
+  .spacetime-tools button,.spacetime-tools select { padding-inline:5px }
+}
+@container (max-width:270px) {
+  .lap-inspector .circuit-head,.lap-inspector .circuit-modes { flex-wrap:wrap }
+  .spacetime-tools select,.spacetime-tools .spacetime-row > button:not(.spacetime-actions button) { width:100% }
+  .spacetime-values { grid-template-columns:1fr 1fr }
+}
+@media (pointer:coarse) {
+  .lap-inspector .circuit-modes button,.spacetime-tools button,.spacetime-tools select { min-height:34px }
+  .spacetime-tools input[type=range] { height:32px }
+}

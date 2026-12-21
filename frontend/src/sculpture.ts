@@ -4,6 +4,7 @@ import { createAirflow } from './airflow'
 import { createRollingRoad } from './road'
 import { createStudioBloom } from './studio-bloom'
 
+import { graphicsLab } from './graphics-lab'
 import { studioQuality, frameBudget } from './studio-quality'
 import { studioRig, studioHaze } from './studio-rig'
 
@@ -28,9 +29,8 @@ function disposeVehicle(car: Vehicle) {
 export function mountSculpture(
   host: HTMLElement,
   onReady: () => void,
-  revealStart?: number,
+  onIntro?: (time:number) => void,
   onUnavailable?: () => void,
-  onDeferred?: () => void,
 ): () => void {
   const surface = document.createElement('canvas')
   const gl = surface.getContext('webgl2', { alpha: true, antialias: false, powerPreference: 'default' })
@@ -38,18 +38,18 @@ export function mountSculpture(
   const context = gl
   const smallTouch = matchMedia('(pointer: coarse) and (max-width: 900px)').matches
   const quality = studioQuality(context, smallTouch)
-  const { software } = quality
   const controller = new AbortController()
   let studio: (() => void) | undefined
   let car: Vehicle | undefined
-  let delay = 0
-  let readyToRender = true
-
-  function build() {
-    if (!car || !readyToRender || controller.signal.aborted) return
+  type Factory = typeof import('./convergence').createConvergence
+  function build(create?:Factory) {
+    if (!car || controller.signal.aborted) return
     const renderer = new THREE.WebGLRenderer({ canvas: surface, context, alpha: true })
     try {
-      studio = createStudio(host, renderer, car, onReady, quality, smallTouch, revealStart)
+      const shouldAssemble = onIntro && host.closest('.is-revealing') && !matchMedia('(prefers-reduced-motion: reduce)').matches
+      const assembly = shouldAssemble ? create?.(car.group, quality.tier, controller.signal) : undefined
+      if (shouldAssemble && !assembly) window.dispatchEvent(new Event('studio-unavailable'))
+      studio = createStudio(host, renderer, car, onReady, quality, smallTouch, assembly, onIntro)
       car = undefined // The mounted studio now owns the GPU resources.
     } catch (error) {
       renderer.dispose()
@@ -64,30 +64,21 @@ export function mountSculpture(
     surface.remove()
     onUnavailable?.()
   }
-  // Let the poster and first text paint before building render targets on touch devices.
-  const wait = revealStart !== undefined && (software || smallTouch)
-    ? revealStart + (software ? 2840 : 280) - performance.now() : 0
-  if (wait > 0) {
-    onDeferred?.()
-    readyToRender = false
-    delay = window.setTimeout(() => {
-      readyToRender = true
-      try { build() } catch { failed() }
-    }, wait)
-  }
+  const convergence = onIntro && !quality.software && quality.enabled('convergence')
+    ? import('./convergence').then(module => module.createConvergence).catch(() => undefined)
+    : undefined
   // Keep the authored, smaller LOD on mobile and constrained GPUs.
-  const vehicle = import('./vehicle').then(module => module.loadVehicle(controller.signal, quality.compact))
-  vehicle.then(result => {
+  const vehicle = import('./vehicle').then(module => module.loadVehicle(controller.signal, quality.compact, quality.enabled('banks')))
+  Promise.all([vehicle, convergence]).then(([result, create]) => {
     if (controller.signal.aborted) {
       disposeVehicle(result)
       return
     }
     car = result
-    build()
+    build(create)
   }).catch(failed)
   return () => {
     controller.abort()
-    clearTimeout(delay)
     if (studio) studio()
     else {
       if (car) disposeVehicle(car)
@@ -103,10 +94,15 @@ function createStudio(
   onReady: () => void,
   quality: ReturnType<typeof studioQuality>,
   smallTouch: boolean,
-  revealStart?: number,
+  assembly?: ReturnType<typeof import('./convergence').createConvergence>,
+  onIntro?: (time:number) => void,
 ) {
   const budget = frameBudget()
-  const { shadowSize, compact, mirrorWidth } = quality
+  const { shadowSize, compact, mirrorWidth, enabled } = quality
+  const ultra = quality.tier === 'ultra'
+  const temporal = ultra && enabled('history')
+  const probes = !compact && enabled('bounce') ? (ultra ? 8 : 5) : 0
+  const focus = !compact && enabled('focus')
   renderer.setClearColor(0, 0)
   renderer.transmissionResolutionScale = 0.5
   renderer.toneMapping = THREE.ACESFilmicToneMapping
@@ -163,6 +159,24 @@ function createStudio(
   const axles = new THREE.Vector4(front.x, Math.abs(front.z), rear.x, Math.abs(rear.z))
   const airflow = createAirflow(axles)
   scene.add(airflow.group)
+  let sampling = !!assembly
+  let start: number | undefined
+  function finishAssembly() {
+    if (!assembly) return
+    scene.remove(assembly.field)
+    assembly.finish()
+    assembly = undefined
+    sampling = false
+  }
+  if (assembly) {
+    assembly.connect(airflow.paths)
+    scene.add(assembly.field)
+    void assembly.ready.then(() => { sampling = false }, () => {
+      if (!assembly) return
+      finishAssembly()
+      window.dispatchEvent(new Event('studio-unavailable'))
+    })
+  }
   const nodes = createStudioNodes(host,axles)
   const lightSurface = host.closest('.hero') ?? host
   const pointer = new THREE.Vector2()
@@ -187,9 +201,9 @@ function createStudio(
   })
   const mist = new THREE.Points(motes, mistMaterial)
   scene.add(mist)
-  const haze = !compact && quality.post ? studioHaze() : null
+  const haze = !compact && quality.post && enabled('haze') ? studioHaze() : null
   if (haze) scene.add(haze.beam)
-  const road = createRollingRoad(axles, mirrorWidth)
+  const road = createRollingRoad(axles, mirrorWidth, temporal)
   // Mirror and main view share the same light set and shader variants.
   if (mirrorWidth) scene.traverse(object => { if (object instanceof THREE.Light) object.layers.enable(2) })
   road.mesh.receiveShadow = shadowSize > 0
@@ -197,7 +211,14 @@ function createStudio(
   const standOff = 9.2
   const silhouette = new THREE.WebGLRenderTarget(1,1)
   const matte = new THREE.MeshBasicMaterial({color:0xffffff, side:THREE.DoubleSide})
-  const bloom = quality.post ? createStudioBloom(renderer, silhouette.texture, quality.msaa) : undefined
+  const bloom = quality.post ? createStudioBloom(renderer, silhouette.texture, quality.msaa, probes, focus) : undefined
+  const lab=import.meta.env.DEV ? graphicsLab('hero',renderer,scene,quality.tier,()=>{
+    // Resolved HDR + MSAA colour/depth, glow, silhouette, VSM and PMREM.
+    const pixels=canvas.width*canvas.height
+    return pixels*(4+3+(bloom?12*(1+quality.msaa)+.5:0))+
+      road.mirrorBytes+shadowSize**2*(compact?8:16)+(env?env.width*env.height*8:0)+
+      car.textures.length*128*128*4*4/3+256*256*4*4/3
+  }) : undefined
   const camera = new THREE.PerspectiveCamera(26, 1, 0.1, 40)
   const aim = new THREE.Vector3(-0.33, 0.45, 0),
     motion = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -220,7 +241,7 @@ function createStudio(
   const previousCenter = new THREE.Vector3(), center = new THREE.Vector3()
   const shutter = new THREE.Vector2()
   const nose = new THREE.Vector3(), tail = new THREE.Vector3(), previousSpan = new THREE.Vector2()
-  let reflectMix = 1
+  let reflectMix = 1, detailMix = 1
   let previousShot = -1
   let finishReturnJoin = false
   // Sample only the aft portion of the existing stream tubes. Farther points
@@ -254,7 +275,10 @@ function createStudio(
     const wide = hero?.dataset.flight === 'launch'
     if (!wide || !studioWidth) {
       studioWidth = width
-      centerShift = (2*(bounds.left-shell.left)+width)/shell.width-1
+      // The stage travels from screen centre during assembly. Keep the
+      // launch projection tied to its untransformed layout position.
+      const left = host.parentElement?.offsetLeft ?? bounds.left-shell.left
+      centerShift = (2*left+width)/shell.width-1
     }
     launchShift = wide ? centerShift : 0
     const aspect = studioWidth / height,
@@ -275,6 +299,11 @@ function createStudio(
   function draw(now: number) {
     frame = 0
     if (dead || (!visible && ready) || document.hidden) return
+    if (assembly && (!hero?.classList.contains('is-revealing') || motion.matches || paused)) finishAssembly()
+    if (sampling) {
+      schedule()
+      return
+    }
     // Cancellable equivalent of compileAsync's poll. An unmounted studio
     // must never poll a program after disposing it or losing its context.
     if (!ready && parallel && renderer.info.programs?.some(p =>
@@ -299,6 +328,7 @@ function createStudio(
       schedule()
       return
     }
+    lab?.begin()
     const interval = lastFrame ? now - lastFrame : 42
     const dt = Math.min(0.1, interval / 1000)
     lastFrame = now
@@ -332,13 +362,31 @@ function createStudio(
     }
     road.setVehicleOffset(travel)
     airflow.group.position.x = travel
-    const inReveal = !staticCamera && revealStart !== undefined && hero?.classList.contains('is-revealing')
-    const shotTime = inReveal ? Math.max(0, (now - revealStart) / 1000) : 3
+    // Submit one dark, zero-age frame to allocate the shadow cache, point
+    // buffers and post targets before starting the shared camera / UI clock.
+    if (assembly && ready && start === undefined) {
+      start = now
+      onIntro?.(start)
+      if (import.meta.env.DEV) host.dataset.convergence = String(start)
+    }
+    const seconds = start === undefined ? (assembly ? 0 : 6)
+      : !staticCamera && hero?.classList.contains('is-revealing') ? Math.max(0, (now-start)/1000) : 6
+    const shotTime = Math.max(0, seconds - 2.57)
+    const approach = 1 - THREE.MathUtils.smootherstep(seconds, 0, 2.98)
+    if (assembly) {
+      if (seconds >= 3.7) finishAssembly()
+      else assembly.update(seconds, budget.scale)
+    }
+    const floor = THREE.MathUtils.smootherstep(seconds, 2.35, 2.89)
+    road.mesh.visible = floor > 0
+    road.mesh.material.opacity = floor
+    rim.shadow.intensity = .72 * floor
+    mistMaterial.opacity = .19 * floor
     const overhead = 1 - THREE.MathUtils.smootherstep(shotTime, 0.42, 2.06)
-    road.setPulse(staticCamera ? -1 : (shotTime - 0.19) / 1.22)
+    road.setPulse(staticCamera ? -1 : (shotTime - .08) / 1.22)
     const speed = staticCamera
       ? 0
-      : 14 * THREE.MathUtils.smoothstep(elapsed, 0.05, 0.8) * THREE.MathUtils.smoothstep(shotTime, 0.48, 1.12)
+      : 14 * THREE.MathUtils.smoothstep(elapsed, 0.05, 0.8) * THREE.MathUtils.smoothstep(shotTime, .08, .95)
     const distance = speed * (1 + 4.6 * thrust) * dt
     flowClock += distance / 14
     car.advanceWheels(distance, speed)
@@ -353,8 +401,8 @@ function createStudio(
     const heave = Math.sin(elapsed*1.17 + .64*Math.sin(elapsed*.59))
     const drift = settle*(.014*sway + .0035*Math.sin(elapsed*1.73))
     const rise = settle*(.0065*heave + .0017*Math.sin(elapsed*2.46))
-    const azimuth = -1.045 + overhead * 0.90 + drift + .79 * chase + .21*dip + .86*exit
-    const elevation = 0.20 + overhead * 1.26 + rise - .139*dip - .06*chase + .005*thrust*Math.sin(now*.043)
+    const azimuth = -1.045 + overhead * 0.90 - approach * .26 + drift + .79 * chase + .21*dip + .86*exit
+    const elevation = 0.20 + overhead * 1.26 - approach * .64 + rise - .139*dip - .06*chase + .005*thrust*Math.sin(now*.043)
     const activePointer = !staticCamera && now - lastPointerMove < 1100
     const damping = staticCamera ? 0 : 1 - Math.exp(-dt * (activePointer ? 3.6 : 1.45))
     lightOffset.x += ((activePointer ? pointer.x : 0) - lightOffset.x) * damping
@@ -373,13 +421,14 @@ function createStudio(
     key.target.position.set(-0.62 + sweep * 0.62, 0.28, lift * 0.12)
     car.sweep.set(.12 + sweep * 1.26 - overhead * 1.4, lift + .22 * sweep)
     key.intensity = 43 * (motion.matches ? 1 : 0.27 + 0.73 * THREE.MathUtils.smoothstep(shotTime, 0.3, 1.14))
-    airflow.update(flowClock, staticCamera ? 1 : THREE.MathUtils.smoothstep(shotTime, 0.78, 1.65), thrust, launching ? ease(.24,.42)*(1-ease(.44,.515)) : 0)
+    airflow.update(flowClock, staticCamera ? 1 : THREE.MathUtils.smoothstep(shotTime, .24, 1.12), thrust, launching ? ease(.24,.42)*(1-ease(.44,.515)) : 0)
     if (haze) haze.strength.value = .065 * (1-overhead) * (1-.82*thrust)
     mist.position.x = Math.sin(elapsed * 0.085) * 0.22
     // A little extra clearance at mid-descent keeps both wings inside the frame.
     const clearance = Math.sin(Math.PI * overhead) * Math.max(0.11, (camera.aspect - 1.65) * 0.42)
-    const radius = standOff * (1 - .26*dip + .12*chase + 0.17 * overhead + clearance + settle * .0045 * Math.sin(elapsed*.79 + .3*heave))
+    const radius = standOff * (1 - .26*dip + .12*chase + 0.17 * overhead + .095 * approach + clearance + settle * .0045 * Math.sin(elapsed*.79 + .3*heave))
     shotTarget.copy(aim)
+    shotTarget.x += .28*approach
     shotTarget.x -= .72*dip + 1.85*follow - 2.5*chase
     camera.position.set(
       shotTarget.x + radius * Math.sin(azimuth) * Math.cos(elevation),
@@ -452,6 +501,7 @@ function createStudio(
     }
     const maskStrength = returning ? 1-ease(.74,.96) : 0
     if (maskStrength || shutter.lengthSq()>0) {
+      lab?.pass('silhouette')
       const layers = camera.layers.mask, override = scene.overrideMaterial
       camera.layers.set(2)
       scene.overrideMaterial=matte
@@ -460,6 +510,7 @@ function createStudio(
       scene.overrideMaterial=override
       camera.layers.mask=layers
       renderer.setRenderTarget(null)
+      lab?.endPass('silhouette')
     }
     airflow.setSilhouette(silhouette.texture,maskStrength)
     // The illuminated floor spans ±7 m. Keep its reflection through the
@@ -468,16 +519,30 @@ function createStudio(
     // never produces an abrupt flash across the whole studio floor.
     reflectMix = THREE.MathUtils.damp(reflectMix,budget.reflection ? 1 : 0,7,dt)
     const reflected = mirrorWidth && reflectMix > .005 ?
-      reflectMix * (1 - THREE.MathUtils.smoothstep(Math.abs(travel), 7, 10)) : 0
-    road.reflectVehicle(renderer, scene, camera, reflected, now, dirty || !!direction || overhead > 0, shutter)
-    if (bloom) bloom.render(scene, camera, shutter, budget.bloom)
-    else renderer.render(scene, camera)
+      floor * reflectMix * (1 - THREE.MathUtils.smoothstep(Math.abs(travel), 7, 10)) : 0
+    const cut=dirty || !!direction || overhead>0 || interval>70
+    const capture=road.reflectVehicle(renderer, scene, camera, reflected, now, cut, shutter, lab, budget.fine)
+    detailMix=THREE.MathUtils.damp(detailMix,budget.fine ? 1 : 0,10,dt)
+    const transfer=detailMix<.005 ? 0 : detailMix*(1-overhead)*
+      (launching ? 1-ease(0,.24) : returning ? ease(.52,.8) : 1)
+    if (bloom) bloom.render(scene,camera,shutter,budget.bloom && enabled('bloom'),lab,transfer,
+      focus && budget.fine ? dpr*(1.36*thrust+.8*overhead*(1-overhead)) : 0,radius)
+    else {
+      lab?.pass('body')
+      renderer.render(scene,camera)
+      lab?.endPass('body')
+    }
+    lab?.end(budget.scale,[
+      assembly ? assembly.count+' fragments' : '', env?'HDR probe':'hemisphere', enabled('banks')&&!compact?'local panels':'',
+      shadowSize?(compact?'PCF':'VSM'):'', reflected?'planar HDR':'', capture?'reprojection':'',
+      transfer&&bloom&&probes?'depth bounce':'',haze?'haze':'',bloom?quality.msaa+'x MSAA':''
+    ].filter(Boolean).join(' · '))
     nodes.update(camera,flowClock,!staticCamera && !direction && shotTime>2.06,airflow.sampleParticle)
     if (!ready) {
       ready = true
       onReady()
     }
-    const adapt = !staticCamera && !dirty && !direction && shotTime > 2.06 &&
+    const adapt = !staticCamera && !dirty && !direction && (shotTime > 2.06 || (assembly && seconds > .05)) &&
       quality.tier !== 'low' && budget.observe(interval)
     dirty = false
     if (adapt) resize()
@@ -516,8 +581,8 @@ function createStudio(
     dead = true
     cancelAnimationFrame(frame)
   }
-  const viewport = new IntersectionObserver(([entry]) => {
-    visible = entry.isIntersecting
+  const viewport = new IntersectionObserver(entries => {
+    visible = entries[entries.length-1].isIntersecting
     if (visible) handleVisibility()
   })
   const sizes = new ResizeObserver(resize)
@@ -545,6 +610,9 @@ function createStudio(
     document.removeEventListener('visibilitychange', handleVisibility)
     viewport.disconnect()
     sizes.disconnect()
+    lab?.dispose()
+    assembly?.dispose()
+    assembly = undefined
     disposeVehicle(car)
     motes.dispose()
     mistMaterial.dispose()

@@ -427,7 +427,6 @@ main:focus {
   height: 100%;
 }
 .render-host { pointer-events: none }
-.hero:has(.stage[data-live='true']) .ignition b {visibility:hidden}
 .poster {
   object-fit: contain;
   pointer-events: none;
@@ -738,7 +737,15 @@ footer i {
 .workspace {
   padding-top: 38px;
   min-height: calc(100svh - 144px);
-  animation: enter 0.35s ease-out;
+  transition: opacity 0.35s ease-out, transform 0.35s ease-out;
+}
+/* Only direct arrivals enter on mount. Clearing data-flight after the wake
+   must not start a second entrance or move the measured strand endpoints. */
+@starting-style {
+  .laboratory:not([data-flight]) :is(.full-archive, .methodology, .workspace) {
+    opacity: 0.4;
+    transform: translateY(8px);
+  }
 }
 @keyframes enter {
   from {
@@ -1679,58 +1686,45 @@ thead {
   z-index: 2;
   pointer-events: none;
 }
-.ignition i,
-.ignition b {
+.ignition i {
   display: block;
   position: absolute;
   opacity: 0;
-}
-.ignition i {
   width: clamp(68px, 9vw, 130px);
   height: 1px;
   background: linear-gradient(90deg, transparent,#c3c7c6 42%,#f3f3eb 50%,#c3c7c6 58%,transparent);
   box-shadow: 0 0 7px #c4c6c421;
 }
-.ignition b {
-  width: clamp(230px, 36vw, 660px);
-  aspect-ratio: 3.75;
-  border-radius: 50%;
-  border: 1px solid #cecfc777;
-  box-shadow: inset 0 1px 6px #e8e9df21, 0 0 10px #ebece21a;
-}
 @media (prefers-reduced-motion: no-preference) {
+  .is-revealing .ignition {left:50%; top:50%}
+  .is-revealing .stage {--assembly-offset: -29% 0; translate:var(--assembly-offset); will-change:translate}
+  @media (max-width:580px) {
+    .is-revealing .stage {--assembly-offset: 0 -53%}
+  }
+  .is-revealing[data-assembling] .stage {animation: assembly-dolly 1.16s 2.01s cubic-bezier(.52,0,.21,1) both}
+  @keyframes assembly-dolly {from {translate:var(--assembly-offset)} to {translate:0 0}}
   .is-revealing .ignition i {animation: ignition-line .64s .06s ease-out both}
-  .is-revealing .ignition b {animation: pressure-wave 1.05s .23s cubic-bezier(.18,.57,.3,.98) both}
-  .is-revealing .hero-atmosphere,
-  .is-revealing .studio-light {animation: light-up 1.04s .32s ease-out both}
-  .is-revealing .stage {animation: unveil .66s .16s var(--ease-studio) both}
-  .is-revealing .hero-copy > :not(h1) {animation: panel-settle .60s 2.04s var(--ease-studio) both}
-  .is-revealing .hero-copy h1 {animation: ink-start .8s step-end backwards}
+  .is-revealing:not([data-assembling]) :is(.hero-copy,.stage-controls,.scene-tag,.instrument,footer,.hero-atmosphere,.studio-light) {
+    visibility: hidden;
+  }
+  .is-revealing[data-assembling] .hero-atmosphere,
+  .is-revealing[data-assembling] .studio-light {animation: light-up 1.04s 2.33s ease-out both}
+  .is-revealing[data-assembling] .hero-copy > :not(h1) {animation: panel-settle .60s 4.05s var(--ease-studio) both}
+  .is-revealing[data-assembling] .hero-copy h1 {animation: ink-start 2.81s step-end backwards}
   @keyframes ink-start {from{opacity:0}to{opacity:1}}
   .is-revealing .topbar {animation: light-up .68s .47s ease-out both}
-  .is-revealing .scene-tag,
-  .is-revealing .stage-controls {animation: panel-settle .54s 2.1s var(--ease-studio) both}
-  .is-revealing .instrument,
-  .is-revealing footer {animation: panel-settle .52s 2.16s var(--ease-studio) both}
+  .is-revealing[data-assembling] .scene-tag,
+  .is-revealing[data-assembling] .stage-controls {animation: panel-settle .54s 4.11s var(--ease-studio) both}
+  .is-revealing[data-assembling] .instrument,
+  .is-revealing[data-assembling] footer {animation: panel-settle .52s 4.17s var(--ease-studio) both}
   @keyframes ignition-line {
     0% {opacity: 0; transform: translate(-50%,-50%) rotate(-9deg) scaleX(.04)}
     28% {opacity: .85}
     100% {opacity: 0; transform: translate(-50%,-50%) rotate(-9deg) scaleX(1.45)}
   }
-  @keyframes pressure-wave {
-    0% {opacity: 0; transform: translate(-50%,-50%) rotate(-9deg) scale(.04)}
-    14% {opacity: .72}
-    62% {opacity: .29}
-    100% {opacity: 0; transform: translate(-50%,-50%) rotate(-9deg) scale(2.45)}
-  }
   @keyframes light-up {from {opacity: 0} to {opacity: 1}}
-  @keyframes unveil {
-    from {opacity: 0; transform: translateY(4px) scale(.986)}
-    32% {opacity: .24}
-    to {opacity: 1; transform: none}
-  }
   @keyframes panel-settle {
-    from {opacity: 0; transform: translateY(7px)}
+    from {visibility:hidden; opacity: 0; transform: translateY(7px)}
     to {opacity: 1; transform: none}
   }
 }
@@ -1790,8 +1784,9 @@ thead {
 
 .ignition span {position:absolute;white-space:nowrap;color:#d3d7d6;font:10px var(--mono);letter-spacing:.22em;opacity:0;transform:translate(-50%,-22px)}
 @media (prefers-reduced-motion:no-preference) {
-  .is-revealing .ignition span {animation:signal-ident .76s ease-out both}
-  @keyframes signal-ident {0%,100%{opacity:0} 23%,45%{opacity:.64}}
+  .is-revealing .ignition span {animation:signal-ident .68s ease-out both}
+  .hero:has(.stage[data-live='true']) .ignition {opacity:0; transition:opacity .26s ease-out}
+  @keyframes signal-ident {0%{opacity:0} 32%{opacity:.64} 100%{opacity:.31}}
 }
 @media (prefers-reduced-motion:reduce) {
   .stage-controls:has(.motion-toggle) {display:none}
@@ -1923,8 +1918,6 @@ html:has(.laboratory[data-flight]){overflow:hidden;overflow-anchor:none}
 @keyframes launch-atmosphere{0%,23%{opacity:1}65%,100%{opacity:0}}
 [data-flight=launch] .stage{left:0;right:0;mask-image:none}
 .circuit-handoff{position:fixed;inset:0;width:100%;height:100%;overflow:hidden;pointer-events:none;z-index:5}
-/* The strand endpoints are measured in the settled panel coordinate system. */
-[data-flight] .methodology{animation:none}
 [data-flight=launch] .card-art .outline{animation:outline-arrival 1.58s linear both}
 @keyframes outline-arrival{0%,89%{opacity:0}100%{opacity:1}}
 
@@ -1935,7 +1928,6 @@ html:has(.laboratory[data-flight]){overflow:hidden;overflow-anchor:none}
 
 [data-flight=transfer] .route-outgoing{position:absolute;inset-inline:0;z-index:2;pointer-events:none;animation:release-page 1.42s ease both}
 [data-flight=transfer] .route-body{animation:receive-page 1.42s ease both}
-[data-flight=transfer] :is(.full-archive,.workspace){animation:none}
 @keyframes release-page{0%,8%{opacity:1}49%,100%{opacity:0}}
 @keyframes receive-page{0%,46%{opacity:0}90%,100%{opacity:1}}
 
